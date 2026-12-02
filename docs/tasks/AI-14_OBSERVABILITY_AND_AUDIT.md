@@ -40,6 +40,33 @@ Capture logs tests, secrets injection, fake clock, callbacks retry metrics, trac
 
 Наблюдаемый, безопасный execution lifecycle и краткая инструкция диагностики для Infra/Backend.
 
+## Диагностика локального запуска
+
+- `GET /health` проверяет, что API отвечает. `GET /ready` проверяет
+  подключение к настроенной PostgreSQL и наличие таблиц реестра, outbox
+  и LangGraph checkpoints. При ошибке endpoint возвращает 503 с кодом
+  `storage_unconfigured`, `storage_unavailable` или `storage_unmigrated`.
+- Найдите `investigation.queued` по `request_id`. Дальше фильтруйте
+  строки воркера и доставки по `investigation_id`. Событие
+  `investigation.finished` содержит исход, длительность, число шагов,
+  вызовов MCP и Evidence.
+- `llm.request`, `mcp.call` и `callback.delivery` дают длительность и
+  исход каждой операции. `callback.delivery` также содержит
+  `event_id`, `sequence` и номер попытки. `tool_call_id` в логах —
+  отпечаток ID, который прислала модель.
+- `AI_AGENT_LOG_LEVEL=DEBUG` включает длительности узлов графа и операций
+  с checkpoints. Ошибки сохранения checkpoint видны на уровне WARNING.
+  В технические события попадают имена операций, числовые поля и классы
+  ошибок. Содержимое промптов, логов и тела callbacks не записывается.
+
+Длительности и счётчики доступны в JSON-логах. Для диагностики readiness
+достаточно PostgreSQL. Отдельный сквозной прогон проверяет модель и MCP:
+
+```sh
+uv run python scripts/demo_investigation.py --full
+uv run python scripts/demo_investigation.py --live
+```
+
 ## Правила исполнения
 
 - Перед изменениями: проверить текущее дерево и Git status; прочитать `AGENTS.md`, `README.md` этого каталога и `QUALITY_GATE.md`.

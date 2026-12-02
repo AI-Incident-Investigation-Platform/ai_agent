@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from ai_agent.core.config import Settings
+from ai_agent.core.logging import JsonFormatter
 from ai_agent.llm.errors import (
     LLMHTTPError,
     LLMResponseError,
@@ -50,6 +51,30 @@ def test_chat_uses_openai_compatible_endpoint():
 def test_provider_can_be_created_without_connecting_to_server():
     provider = LlamaCppProvider(Settings(_env_file=None))
     assert provider is not None
+
+
+def test_llm_failure_log_has_status_and_duration_without_prompt_or_response(caplog):
+
+    def respond(_request):
+        return httpx.Response(503, text="private-model-response")
+
+    async def call_chat():
+        async with httpx.AsyncClient(
+            base_url="http://localhost:8080/v1/", transport=httpx.MockTransport(respond)
+        ) as client:
+            await LlamaCppProvider(Settings(_env_file=None), client).chat(
+                [ChatMessage("user", "private-model-prompt")]
+            )
+
+    with pytest.raises(LLMHTTPError):
+        asyncio.run(call_chat())
+    record = next(item for item in caplog.records if item.message == "llm.request")
+    line = JsonFormatter().format(record)
+    logged = json.loads(line)
+    assert logged["status_code"] == 503
+    assert logged["duration_ms"] >= 0
+    assert logged["outcome"] == "error"
+    assert "private-model" not in line
 
 
 def test_chat_requests_a_constrained_json_object():
@@ -200,7 +225,7 @@ def test_chat_reports_transport_error():
         asyncio.run(call_chat())
 
 
-def test_chat_reports_deadline():
+def test_chat_reports_deadline(caplog):
     async def slow(_request):
         await asyncio.sleep(0.05)
         return httpx.Response(200)
@@ -217,6 +242,9 @@ def test_chat_reports_deadline():
 
     with pytest.raises(LLMTimeoutError):
         asyncio.run(call_chat())
+    record = next(item for item in caplog.records if item.message == "llm.request")
+    assert record.outcome == "error"
+    assert record.error_type == "LLMTimeoutError"
 
 
 def test_chat_preserves_structured_tool_call_without_executing_it():

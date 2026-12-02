@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
+from time import perf_counter
 
 from ai_agent.agent.finalization import finalize_investigation
 from ai_agent.agent.graph import build_graph
@@ -9,6 +10,7 @@ from ai_agent.application.contracts import StartAIRequest
 from ai_agent.application.delivery import Delivery
 from ai_agent.application.mappers import to_graph_state
 from ai_agent.core.config import Settings
+from ai_agent.core.logging import investigation_id, log_event, timed_event
 from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
 from ai_agent.llm.types import ChatProvider
 from ai_agent.mcp.client import connect_mcp
@@ -46,7 +48,33 @@ class RunWorker:
             row, abandoned = await self.registry.claim(conn)
             if row is None:
                 return False
-            await self._run(conn, row, abandoned)
+            run_id = str(row["id"])
+            token = investigation_id.set(run_id)
+            try:
+                started = perf_counter()
+                log_event(
+                    logger, "investigation.started", recovered=abandoned, pending_runs=0
+                )
+                result = await self._run(conn, row, abandoned)
+                log_event(
+                    logger,
+                    "investigation.finished",
+                    duration_ms=round((perf_counter() - started) * 1000, 3),
+                    **result,
+                )
+            except asyncio.CancelledError:
+                log_event(logger, "investigation.interrupted")
+                raise
+            except Exception as exc:
+                log_event(
+                    logger,
+                    "investigation.execution_error",
+                    level=logging.WARNING,
+                    error_type=type(exc).__name__,
+                )
+                raise
+            finally:
+                investigation_id.reset(token)
             return True
 
     async def deliver_once(self) -> bool:
@@ -55,11 +83,20 @@ class RunWorker:
         async with self.registry.worker_session(delivery=True) as conn:
             if conn is None or (callback := await claim_callback(conn)) is None:
                 return False
-            outcome = await self.deliver(callback["kind"], callback["payload"])
-            await record_outcome(conn, callback, outcome)
+            with timed_event(
+                logger,
+                "callback.delivery",
+                investigation_id=str(callback["run_id"]),
+                event_id=str(callback["event_id"]),
+                sequence=callback["sequence"],
+                attempt=callback["attempts"],
+                callback_kind=callback["kind"],
+            ) as event:
+                outcome = await self.deliver(callback["kind"], callback["payload"])
+                event["outcome"] = await record_outcome(conn, callback, outcome)
             return True
 
-    async def _run(self, conn, row: dict, abandoned: bool) -> None:
+    async def _run(self, conn, row: dict, abandoned: bool) -> dict[str, object]:
         request = StartAIRequest.model_validate(row["request"])
         run_id = request.investigation_id
         config = investigation_checkpoint_config(run_id)
@@ -141,7 +178,13 @@ class RunWorker:
                         stop = "timed_out"
                     except CheckpointStorageError:
                         raise
-                    except Exception:
+                    except Exception as exc:
+                        log_event(
+                            logger,
+                            "investigation.execution_error",
+                            level=logging.WARNING,
+                            error_type=type(exc).__name__,
+                        )
                         stop = "failed"
                     finally:
                         finished.set()
@@ -161,21 +204,34 @@ class RunWorker:
                 structured=self.settings.llm_action_mode == "json_schema",
             )
             if not await self.registry.finish(conn, result):
+                stop = "canceled"
                 state["terminal_status"] = "canceled"
                 state.pop("result_callback", None)
                 result = await finalize_investigation(state, self.model)
                 if not await self.registry.finish(conn, result):
                     raise CheckpointStorageError("Could not persist terminal result")
+        return {
+            "outcome": result.status,
+            "terminal_reason": stop or state.get("terminal_reason"),
+            "step": state["step"],
+            "max_steps": request.budget.max_steps,
+            "tool_calls_count": state["tool_calls_count"],
+            "max_tool_calls": request.budget.max_tool_calls,
+            "evidence_count": len(result.evidence),
+        }
 
     async def run_forever(self) -> None:
         async def loop(operation) -> None:
             while True:
                 try:
                     worked = await operation()
-                except Exception:
-                    logger.warning(
-                        "Investigation worker iteration failed",
-                        extra={"operation": operation.__name__},
+                except Exception as exc:
+                    log_event(
+                        logger,
+                        "worker.iteration_error",
+                        level=logging.WARNING,
+                        operation=operation.__name__,
+                        error_type=type(exc).__name__,
                     )
                     worked = False
                 if not worked:

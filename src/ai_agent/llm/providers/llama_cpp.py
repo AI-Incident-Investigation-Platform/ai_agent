@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from collections.abc import Sequence
 from typing import Literal
 
@@ -7,6 +8,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from ai_agent.core.config import Settings
+from ai_agent.core.logging import timed_event
 from ai_agent.llm.errors import (
     LLMHTTPError,
     LLMResponseError,
@@ -14,6 +16,8 @@ from ai_agent.llm.errors import (
     LLMTransportError,
 )
 from ai_agent.llm.types import ChatCompletion, ChatMessage, ToolCall
+
+logger = logging.getLogger(__name__)
 
 
 class _FunctionCall(BaseModel):
@@ -73,25 +77,28 @@ class LlamaCppProvider:
                 "type": "json_object",
                 "schema": response_schema,
             }
-        try:
-            async with asyncio.timeout(self._settings.llm_timeout_seconds):
-                if self._client is not None:
-                    return await self._request(self._client, payload)
-                timeout = httpx.Timeout(
-                    self._settings.llm_timeout_seconds,
-                    connect=self._settings.llm_connect_timeout_seconds,
-                )
-                async with httpx.AsyncClient(
-                    base_url=self._settings.llm_base_url.rstrip("/") + "/",
-                    timeout=timeout,
-                ) as client:
-                    return await self._request(client, payload)
-        except (TimeoutError, httpx.TimeoutException) as exc:
-            raise LLMTimeoutError("Local inference request timed out") from exc
-        except httpx.HTTPStatusError as exc:
-            raise LLMHTTPError(exc.response.status_code) from exc
-        except httpx.RequestError as exc:
-            raise LLMTransportError("Local inference server is unavailable") from exc
+        with timed_event(logger, "llm.request") as event:
+            try:
+                async with asyncio.timeout(self._settings.llm_timeout_seconds):
+                    if self._client is not None:
+                        return await self._request(self._client, payload, event)
+                    timeout = httpx.Timeout(
+                        self._settings.llm_timeout_seconds,
+                        connect=self._settings.llm_connect_timeout_seconds,
+                    )
+                    async with httpx.AsyncClient(
+                        base_url=self._settings.llm_base_url.rstrip("/") + "/",
+                        timeout=timeout,
+                    ) as client:
+                        return await self._request(client, payload, event)
+            except (TimeoutError, httpx.TimeoutException) as exc:
+                raise LLMTimeoutError("Local inference request timed out") from exc
+            except httpx.HTTPStatusError as exc:
+                raise LLMHTTPError(exc.response.status_code) from exc
+            except httpx.RequestError as exc:
+                raise LLMTransportError(
+                    "Local inference server is unavailable"
+                ) from exc
 
     @staticmethod
     def _serialize_message(message: ChatMessage) -> dict[str, object]:
@@ -128,9 +135,12 @@ class LlamaCppProvider:
 
     @staticmethod
     async def _request(
-        client: httpx.AsyncClient, payload: dict[str, object]
+        client: httpx.AsyncClient, payload: dict[str, object], event: dict[str, object]
     ) -> ChatCompletion:
         response = await client.post("chat/completions", json=payload)
+        event.update(
+            status_code=response.status_code, response_bytes=len(response.content)
+        )
         response.raise_for_status()
         try:
             choice = _ChatResponse.model_validate(response.json()).choices[0]

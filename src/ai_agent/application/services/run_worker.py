@@ -1,12 +1,12 @@
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from ai_agent.agent.finalization import finalize_investigation
 from ai_agent.agent.graph import build_graph
 from ai_agent.agent.model_decisions import ModelDecisions
 from ai_agent.application.contracts import StartAIRequest
+from ai_agent.application.delivery import Delivery
 from ai_agent.application.mappers import to_graph_state
 from ai_agent.core.config import Settings
 from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
@@ -18,10 +18,10 @@ from ai_agent.persistence.checkpoints import (
     connect_checkpointer,
     investigation_checkpoint_config,
 )
+from ai_agent.persistence.outbox import claim_callback, record_outcome
 from ai_agent.persistence.runs import RunRegistry
 
 logger = logging.getLogger(__name__)
-Delivery = Callable[[dict], Awaitable[bool]]
 
 
 class RunWorker:
@@ -43,16 +43,20 @@ class RunWorker:
         async with self.registry.worker_session() as conn:
             if conn is None:
                 return False
-            if self.deliver is not None and (
-                due := await self.registry.due_result(conn)
-            ):
-                await self.registry.record_delivery(
-                    conn, due, await self.deliver(due["result"])
-                )
             row, abandoned = await self.registry.claim(conn)
             if row is None:
                 return False
             await self._run(conn, row, abandoned)
+            return True
+
+    async def deliver_once(self) -> bool:
+        if self.deliver is None:
+            return False
+        async with self.registry.worker_session(delivery=True) as conn:
+            if conn is None or (callback := await claim_callback(conn)) is None:
+                return False
+            outcome = await self.deliver(callback["kind"], callback["payload"])
+            await record_outcome(conn, callback, outcome)
             return True
 
     async def _run(self, conn, row: dict, abandoned: bool) -> None:
@@ -79,8 +83,6 @@ class RunWorker:
                     pass
 
         async def investigate(saver):
-            if abandoned:
-                return
             async with asyncio.timeout(
                 max(0, state["deadline_at"] - datetime.now(UTC).timestamp())
             ):
@@ -98,7 +100,24 @@ class RunWorker:
                         checkpointer=saver,
                         is_cancel_requested=lambda _: cancel_requested,
                     )
-                    return await graph.ainvoke(state, config, durability="sync")
+                    current = state
+                    published = 0
+                    async for current in graph.astream(
+                        state, config, durability="sync", stream_mode="values"
+                    ):
+                        if len(current.get("observations", [])) <= published:
+                            continue
+                        saved = await saver.aget_tuple(config)
+                        if saved is not None:
+                            published = len(
+                                saved.checkpoint["channel_values"].get(
+                                    "observations", []
+                                )
+                            )
+                            await self.registry.record_progress(
+                                conn, request, published
+                            )
+                    return current
 
         async with connect_checkpointer(self.settings) as saver:
             if abandoned:
@@ -130,6 +149,9 @@ class RunWorker:
                         state.update(saved.checkpoint["channel_values"])
             if stop:
                 state["terminal_status"] = stop
+            await self.registry.record_progress(
+                conn, request, len(state.get("observations", []))
+            )
             result = await finalize_investigation(
                 state, self.model, is_cancel_requested=lambda _: cancel_requested
             )
@@ -141,11 +163,20 @@ class RunWorker:
                     raise CheckpointStorageError("Could not persist terminal result")
 
     async def run_forever(self) -> None:
-        while True:
-            try:
-                worked = await self.run_once()
-            except Exception:
-                logger.warning("Investigation worker iteration failed")
-                worked = False
-            if not worked:
-                await asyncio.sleep(1)
+        async def loop(operation) -> None:
+            while True:
+                try:
+                    worked = await operation()
+                except Exception:
+                    logger.warning(
+                        "Investigation worker iteration failed",
+                        extra={"operation": operation.__name__},
+                    )
+                    worked = False
+                if not worked:
+                    await asyncio.sleep(1)
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(loop(self.run_once))
+            if self.deliver is not None:
+                group.create_task(loop(self.deliver_once))

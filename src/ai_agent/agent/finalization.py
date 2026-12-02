@@ -20,6 +20,8 @@ from ai_agent.llm.types import ChatMessage, ChatProvider
 _SECRET = re.compile(
     r"(?i)(bearer\s+\S+|(?:password|token|api[_-]?key|secret)\s*[=:]\s*\S+)"
 )
+_MAX_EVIDENCE_BYTES = 128 * 1024
+_MAX_EVIDENCE_ITEMS = 128
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 
@@ -40,6 +42,7 @@ def _verified_evidence(state: InvestigationState) -> list[Evidence]:
     context = state["context"]
     verified = []
     seen = set()
+    remaining = _MAX_EVIDENCE_BYTES
     for raw in state.get("evidence", []):
         try:
             item = Evidence.model_validate(raw)
@@ -58,20 +61,25 @@ def _verified_evidence(state: InvestigationState) -> list[Evidence]:
             and not context.window.from_ <= source.observed_at <= context.window.to
         ):
             continue
-        seen.add(item.id)
-        verified.append(
-            item.model_copy(
-                update={
-                    "source": source.model_validate(safe_refs[0]),
-                    "title": _clean(item.title, 200),
-                    "summary": _clean(item.summary),
-                    "excerpt": _clean(item.excerpt) if item.excerpt else None,
-                    "confidence_note": _clean(item.confidence_note)
-                    if item.confidence_note
-                    else None,
-                }
-            )
+        sanitized = item.model_copy(
+            update={
+                "source": source.model_validate(safe_refs[0]),
+                "title": _clean(item.title, 200),
+                "summary": _clean(item.summary),
+                "excerpt": _clean(item.excerpt) if item.excerpt else None,
+                "confidence_note": _clean(item.confidence_note)
+                if item.confidence_note
+                else None,
+            }
         )
+        size = len(sanitized.model_dump_json().encode())
+        if size > remaining:
+            continue
+        remaining -= size
+        seen.add(item.id)
+        verified.append(sanitized)
+        if len(verified) >= _MAX_EVIDENCE_ITEMS:
+            break
     return verified
 
 
@@ -276,6 +284,17 @@ async def finalize_investigation(
     control = ExecutionControl(is_cancel_requested, clock)
     evidence = _verified_evidence(state)
     hypotheses = _verified_hypotheses(state, evidence)
+    valid_hypotheses = {item.id for item in hypotheses}
+    evidence = [
+        item.model_copy(
+            update={
+                "hypothesis_ids": [
+                    ref for ref in item.hypothesis_ids if ref in valid_hypotheses
+                ]
+            }
+        )
+        for item in evidence
+    ]
     timeline = _timeline(state, evidence)
     terminal = state.get("terminal_status")
     if terminal not in {
@@ -350,7 +369,12 @@ async def finalize_investigation(
                 "Причинно-следственная цепочка не подтверждена"
                 if root
                 else "Причина не установлена"
-            ],
+            ]
+            + (
+                ["Часть Evidence исключена при проверке или ограничении размера"]
+                if len(evidence) < len(state.get("evidence", []))
+                else []
+            ),
             generated_at=finished_at,
         )
     return AIResultCallback(

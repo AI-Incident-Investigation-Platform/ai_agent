@@ -10,9 +10,11 @@ from psycopg.types.json import Jsonb
 from ai_agent.application.contracts import AIResultCallback, StartAIRequest
 from ai_agent.core.config import Settings
 from ai_agent.persistence.checkpoints import connect_storage
+from ai_agent.persistence.outbox import enqueue_event, enqueue_result, migrate_outbox
 
 _ADMISSION_LOCK = 72465311
 _WORKER_LOCK = 72465312
+_DELIVERY_LOCK = 72465313
 
 
 class RunBusy(Exception):
@@ -56,6 +58,8 @@ async def migrate_runs(settings: Settings) -> None:
             ON ai_runs (next_delivery_at) WHERE delivered_at IS NULL
                 AND next_delivery_at IS NOT NULL
         """)
+
+        await migrate_outbox(conn)
 
 
 class RunRegistry:
@@ -103,7 +107,17 @@ class RunRegistry:
                     timedelta(seconds=request.budget.timeout_seconds),
                 ),
             )
-            return await cursor.fetchone()
+            row = await cursor.fetchone()
+            await enqueue_event(
+                conn,
+                request.investigation_id,
+                request.incident_id,
+                key="pending",
+                kind="investigation.pending",
+                data={"reason": "Запуск принят"},
+                occurred_at=row["accepted_at"],
+            )
+            return row
 
     async def read(self, run_id: UUID) -> dict | None:
         async with connect_storage(self.settings) as conn:
@@ -124,10 +138,13 @@ class RunRegistry:
             return await cursor.fetchone()
 
     @asynccontextmanager
-    async def worker_session(self) -> AsyncIterator[object | None]:
+    async def worker_session(
+        self, *, delivery: bool = False
+    ) -> AsyncIterator[object | None]:
         async with connect_storage(self.settings) as conn:
             cursor = await conn.execute(
-                "SELECT pg_try_advisory_lock(%s) AS acquired", (_WORKER_LOCK,)
+                "SELECT pg_try_advisory_lock(%s) AS acquired",
+                (_DELIVERY_LOCK if delivery else _WORKER_LOCK,),
             )
             row = await cursor.fetchone()
             yield conn if row["acquired"] else None
@@ -146,42 +163,89 @@ class RunRegistry:
                    WHERE id = %s RETURNING *""",
                 (row["id"],),
             )
-            return await cursor.fetchone(), False
+            row = await cursor.fetchone()
+            if not row["cancel_requested"] and row["started_at"] < row["deadline_at"]:
+                await enqueue_event(
+                    conn,
+                    row["id"],
+                    UUID(row["request"]["incident_id"]),
+                    key="started",
+                    kind="investigation.started",
+                    data={"model": "llama.cpp", "budget": row["request"]["budget"]},
+                    occurred_at=row["started_at"],
+                )
+            return row, False
+
+    async def record_progress(self, conn, request: StartAIRequest, count: int) -> None:
+        async with conn.transaction():
+            await conn.execute(
+                "SELECT id FROM ai_runs WHERE id = %s FOR UPDATE",
+                (request.investigation_id,),
+            )
+            row = await (
+                await conn.execute(
+                    """SELECT count(*) AS count FROM ai_callback_outbox
+                       WHERE run_id = %s AND event_key LIKE 'progress:%%'""",
+                    (request.investigation_id,),
+                )
+            ).fetchone()
+            for step in range(
+                row["count"] + 1, min(count, request.budget.max_steps) + 1
+            ):
+                await enqueue_event(
+                    conn,
+                    request.investigation_id,
+                    request.incident_id,
+                    key=f"progress:{step}",
+                    kind="investigation.progress",
+                    data={
+                        "step": step,
+                        "tool_calls_count": step,
+                        "summary": "Результат диагностического вызова обработан",
+                    },
+                )
 
     async def finish(self, conn, result: AIResultCallback) -> bool:
-        cursor = await conn.execute(
-            """UPDATE ai_runs SET status = %s, finished_at = %s, result = %s,
-                      next_delivery_at = now()
-               WHERE id = %s AND status = 'running'
-                 AND (NOT cancel_requested OR %s = 'canceled')
-               RETURNING id""",
-            (
-                result.status,
-                result.finished_at,
-                Jsonb(result.model_dump(mode="json")),
+        async with conn.transaction():
+            cursor = await conn.execute(
+                """UPDATE ai_runs SET status = %s, finished_at = %s, result = %s
+                   WHERE id = %s AND status = 'running'
+                     AND (NOT cancel_requested OR %s = 'canceled')
+                   RETURNING request""",
+                (
+                    result.status,
+                    result.finished_at,
+                    Jsonb(result.model_dump(mode="json")),
+                    result.investigation_id,
+                    result.status,
+                ),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return False
+            event_data = {
+                "completed": {"result_event_id": str(result.event_id)},
+                "inconclusive": {
+                    "reason": "Причина не подтверждена",
+                    "result_event_id": str(result.event_id),
+                },
+                "failed": {
+                    "error_code": "investigation_failed",
+                    "message": "Расследование завершилось с ошибкой",
+                },
+                "timed_out": {
+                    "limit_seconds": row["request"]["budget"]["timeout_seconds"]
+                },
+                "canceled": {},
+            }
+            await enqueue_event(
+                conn,
                 result.investigation_id,
-                result.status,
-            ),
-        )
-        return await cursor.fetchone() is not None
-
-    async def due_result(self, conn) -> dict | None:
-        cursor = await conn.execute(
-            """SELECT id, result, delivery_attempts FROM ai_runs
-               WHERE delivered_at IS NULL AND next_delivery_at <= now()
-               ORDER BY next_delivery_at LIMIT 1"""
-        )
-        return await cursor.fetchone()
-
-    async def record_delivery(self, conn, row: dict, delivered: bool) -> None:
-        if delivered:
-            await conn.execute(
-                "UPDATE ai_runs SET delivered_at = now() WHERE id = %s", (row["id"],)
+                result.incident_id,
+                key="terminal",
+                kind=f"investigation.{result.status}",
+                data=event_data[result.status],
+                occurred_at=result.finished_at,
             )
-        else:
-            delay = timedelta(seconds=min(300, 2 ** min(row["delivery_attempts"], 9)))
-            await conn.execute(
-                """UPDATE ai_runs SET delivery_attempts = delivery_attempts + 1,
-                          next_delivery_at = now() + %s WHERE id = %s""",
-                (delay, row["id"]),
-            )
+            await enqueue_result(conn, result)
+            return True

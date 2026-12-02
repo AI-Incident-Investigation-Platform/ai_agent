@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -9,12 +10,14 @@ from psycopg.types.json import Jsonb
 
 from ai_agent.application.contracts import AIResultCallback, StartAIRequest
 from ai_agent.core.config import Settings
+from ai_agent.core.logging import log_event
 from ai_agent.persistence.checkpoints import connect_storage
 from ai_agent.persistence.outbox import enqueue_event, enqueue_result, migrate_outbox
 
 _ADMISSION_LOCK = 72465311
 _WORKER_LOCK = 72465312
 _DELIVERY_LOCK = 72465313
+logger = logging.getLogger(__name__)
 
 
 class RunBusy(Exception):
@@ -117,7 +120,13 @@ class RunRegistry:
                 data={"reason": "Запуск принят"},
                 occurred_at=row["accepted_at"],
             )
-            return row
+        log_event(
+            logger,
+            "investigation.queued",
+            investigation_id=str(request.investigation_id),
+            pending_runs=1,
+        )
+        return row
 
     async def read(self, run_id: UUID) -> dict | None:
         async with connect_storage(self.settings) as conn:

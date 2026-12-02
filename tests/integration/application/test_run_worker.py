@@ -16,6 +16,7 @@ from ai_agent.application.contracts import InvestigationEvent
 from ai_agent.application.delivery import DeliveryOutcome
 from ai_agent.application.services.run_worker import RunWorker
 from ai_agent.core.config import Settings
+from ai_agent.core.logging import JsonFormatter
 from ai_agent.llm.types import ChatCompletion, ToolCall
 from ai_agent.mcp.client import ToolResult
 from ai_agent.persistence.checkpoints import connect_storage, migrate_checkpoints
@@ -92,7 +93,7 @@ class DemoMCP:
         )
 
 
-def test_incidents_protocol_and_durable_worker():
+def test_incidents_protocol_and_durable_worker(caplog):
     dsn = os.getenv("AI_AGENT_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("Set AI_AGENT_TEST_POSTGRES_DSN to a dedicated test database")
@@ -100,7 +101,7 @@ def test_incidents_protocol_and_durable_worker():
     settings = Settings(
         checkpoint_dsn=dsn,
         checkpoint_schema=schema,
-        log_level="WARNING",
+        log_level="INFO",
         _env_file=None,
     )
 
@@ -191,7 +192,7 @@ def test_incidents_protocol_and_durable_worker():
         ) as client:
             body = json.loads(EXAMPLE.read_text())
             first_id = body["investigation_id"]
-            headers = {"Idempotency-Key": first_id}
+            headers = {"Idempotency-Key": first_id, "X-Request-ID": "demo-start"}
             response = await client.post(PATH, json=body, headers=headers)
             assert response.status_code == 202
             assert response.json()["investigation_id"] == first_id
@@ -371,3 +372,35 @@ def test_incidents_protocol_and_durable_worker():
             assert set(authorized) == {"start", "cancel", "readback"}
 
     asyncio.run(scenario())
+    first_id = json.loads(EXAMPLE.read_text())["investigation_id"]
+    records = [
+        item
+        for item in caplog.records
+        if getattr(item, "investigation_id", None) == first_id
+    ]
+    queued = [item for item in records if item.message == "investigation.queued"]
+    assert len(queued) == 1
+    assert queued[0].request_id == "demo-start"
+    assert queued[0].pending_runs == 1
+    assert any(
+        item.message == "investigation.finished" and item.outcome == "inconclusive"
+        for item in records
+    )
+    assert any(
+        item.message == "mcp.call" and item.tool_name == "search_logs"
+        for item in records
+    )
+    assert any(
+        item.message == "callback.delivery"
+        and item.outcome == "retry"
+        and item.sequence == 1
+        for item in records
+    )
+    formatter = JsonFormatter()
+    logs = "\n".join(
+        formatter.format(record)
+        for record in caplog.records
+        if record.name.startswith("ai_agent.")
+    )
+    assert "private-test-marker" not in logs
+    assert "test-service-token" not in logs

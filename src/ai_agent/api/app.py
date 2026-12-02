@@ -7,10 +7,11 @@ from fastapi import FastAPI, Request
 from ai_agent.api.routes.health import router as health_router
 from ai_agent.api.routes.investigations import Authorize, build_router
 from ai_agent.core.config import Settings
-from ai_agent.core.logging import configure_logging, request_id
+from ai_agent.core.logging import configure_logging, request_id, timed_event
 
 logger = logging.getLogger("ai_agent.api")
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
 
 def create_app(
@@ -31,10 +32,19 @@ def create_app(
         )
         token = request_id.set(correlation_id)
         try:
-            response = await call_next(request)
-            response.headers["X-Request-ID"] = correlation_id
-            logger.info("request completed", extra={"path": request.url.path})
-            return response
+            with timed_event(logger, "http.request") as event:
+                response = await call_next(request)
+                response.headers["X-Request-ID"] = correlation_id
+                route = request.scope.get("route")
+                event.update(
+                    path=getattr(route, "path", None),
+                    method=request.method
+                    if request.method in _HTTP_METHODS
+                    else "OTHER",
+                    status_code=response.status_code,
+                    outcome="error" if response.status_code >= 400 else "ok",
+                )
+                return response
         finally:
             request_id.reset(token)
 

@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID
@@ -9,11 +10,28 @@ from psycopg import AsyncConnection, Error, sql
 from psycopg.rows import dict_row
 
 from ai_agent.core.config import Settings
+from ai_agent.core.logging import timed_event
 from ai_agent.domain.models import ExecutionBudget, InvestigationContext, TimeWindow
+
+logger = logging.getLogger(__name__)
 
 
 class CheckpointStorageError(RuntimeError):
     pass
+
+
+class ObservedCheckpointSaver(AsyncPostgresSaver):
+    async def aget_tuple(self, config):
+        with timed_event(logger, "checkpoint.read", level=logging.DEBUG):
+            return await super().aget_tuple(config)
+
+    async def aput(self, config, checkpoint, metadata, new_versions):
+        with timed_event(logger, "checkpoint.save", level=logging.DEBUG):
+            return await super().aput(config, checkpoint, metadata, new_versions)
+
+    async def aput_writes(self, config, writes, task_id, task_path=""):
+        with timed_event(logger, "checkpoint.save_writes", level=logging.DEBUG):
+            await super().aput_writes(config, writes, task_id, task_path)
 
 
 def investigation_checkpoint_config(investigation_id: UUID) -> RunnableConfig:
@@ -62,7 +80,7 @@ async def connect_checkpointer(settings: Settings) -> AsyncIterator[AsyncPostgre
                 for model in (InvestigationContext, ExecutionBudget, TimeWindow)
             ]
         )
-        yield AsyncPostgresSaver(conn, serde=serde)
+        yield ObservedCheckpointSaver(conn, serde=serde)
 
 
 async def migrate_checkpoints(settings: Settings) -> None:

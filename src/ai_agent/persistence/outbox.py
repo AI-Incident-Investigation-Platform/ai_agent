@@ -119,7 +119,8 @@ async def claim_callback(conn) -> dict | None:
             (_MAX_ATTEMPTS,),
         )
         cursor = await conn.execute("""
-            SELECT queued.event_id, queued.kind, queued.payload, queued.attempts
+            SELECT queued.event_id, queued.run_id, queued.sequence,
+                   queued.kind, queued.payload, queued.attempts
             FROM ai_callback_outbox queued
             WHERE queued.delivered_at IS NULL AND queued.failure_reason IS NULL
               AND queued.next_attempt_at <= now()
@@ -145,7 +146,7 @@ async def claim_callback(conn) -> dict | None:
         return row
 
 
-async def record_outcome(conn, row: dict, outcome: DeliveryOutcome) -> None:
+async def record_outcome(conn, row: dict, outcome: DeliveryOutcome) -> str:
     attempts = row["attempts"]
     delivered = outcome == DeliveryOutcome.ACKNOWLEDGED
     failure = None
@@ -160,3 +161,4 @@ async def record_outcome(conn, row: dict, outcome: DeliveryOutcome) -> None:
            WHERE event_id = %s""",
         (delivered, failure, _retry_delay(attempts), row["event_id"]),
     )
+    return failure or outcome.value

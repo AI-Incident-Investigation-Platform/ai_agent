@@ -1,6 +1,8 @@
 import asyncio
+import logging
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from hashlib import sha256
 from time import time
 from typing import Annotated
 
@@ -23,6 +25,7 @@ from ai_agent.agent.evidence import (
 )
 from ai_agent.agent.execution import ExecutionControl, RunStopped
 from ai_agent.agent.state import InvestigationState, LLMProbeState
+from ai_agent.core.logging import timed_event
 from ai_agent.domain.models import ExecutionBudget, InvestigationContext
 from ai_agent.llm.errors import LLMError, LLMResponseError
 from ai_agent.llm.types import ChatMessage, ChatProvider
@@ -30,6 +33,7 @@ from ai_agent.llm.types import ChatMessage, ChatProvider
 _DECISION = TypeAdapter(
     Annotated[ActionDecision | FinishDecision, Field(discriminator="kind")]
 )
+logger = logging.getLogger(__name__)
 
 
 def build_graph(
@@ -80,7 +84,9 @@ def build_graph(
             "event_summaries": state.get("event_summaries", []),
         }
 
-    async def decide(state: InvestigationState) -> dict[str, object]:
+    async def decide(
+        state: InvestigationState, config: RunnableConfig
+    ) -> dict[str, object]:
         try:
             control.check(state)
         except RunStopped as exc:
@@ -179,7 +185,9 @@ def build_graph(
             ],
         }
 
-    async def validate_action(state: InvestigationState) -> dict[str, object]:
+    async def validate_action(
+        state: InvestigationState, config: RunnableConfig
+    ) -> dict[str, object]:
         try:
             control.check(state)
         except RunStopped as exc:
@@ -231,27 +239,41 @@ def build_graph(
             "event_summaries": [*state["event_summaries"], "Action rejected"],
         }
 
-    async def execute(state: InvestigationState) -> dict[str, object]:
+    async def execute(
+        state: InvestigationState, config: RunnableConfig
+    ) -> dict[str, object]:
         action = state["validated_action"]
         count = state["tool_calls_count"]
-        try:
-            async with control.bounded(state):
-                count += 1
-                result = await tool_executor.execute(
-                    action["name"], action["arguments"]
-                )
-        except RunStopped as exc:
-            return {**exc.state_update(), "tool_calls_count": count}
-        except Exception:
-            result = {
-                "status": "error",
-                "summary": "Tool execution failed",
-                "source_refs": [],
-                "items": [],
-                "truncated": False,
-                "error": {"code": "tool_error", "message": "Tool execution failed"},
-            }
-        observation = normalize_result(action, result, state["context"])
+        with timed_event(
+            logger,
+            "mcp.call",
+            tool_name=action["name"],
+            step=state["step"],
+            tool_call_id=sha256(
+                action["tool_call_id"].encode(errors="backslashreplace")
+            ).hexdigest()[:16],
+        ) as event:
+            try:
+                async with control.bounded(state):
+                    count += 1
+                    result = await tool_executor.execute(
+                        action["name"], action["arguments"]
+                    )
+            except RunStopped as exc:
+                event["outcome"] = exc.status
+                return {**exc.state_update(), "tool_calls_count": count}
+            except Exception as exc:
+                event["error_type"] = type(exc).__name__
+                result = {
+                    "status": "error",
+                    "summary": "Tool execution failed",
+                    "source_refs": [],
+                    "items": [],
+                    "truncated": False,
+                    "error": {"code": "tool_error", "message": "Tool execution failed"},
+                }
+            observation = normalize_result(action, result, state["context"])
+            event["outcome"] = observation["status"]
         try:
             evidence = collect_evidence(
                 state["context"],
@@ -300,7 +322,9 @@ def build_graph(
             "error_code": error_code,
         }
 
-    async def normalize(state: InvestigationState) -> dict[str, object]:
+    async def normalize(
+        state: InvestigationState, config: RunnableConfig
+    ) -> dict[str, object]:
         action = state["pending_action"]
         observation = action["observation"]
         return {
@@ -314,11 +338,27 @@ def build_graph(
         }
 
     graph = StateGraph(InvestigationState)
-    graph.add_node("ingest", ingest)
-    graph.add_node("decide", decide)
-    graph.add_node("validate_action", validate_action)
-    graph.add_node("execute", execute)
-    graph.add_node("normalize", normalize)
+
+    def add_node(name, run_node):
+        async def measured(state: InvestigationState, config: RunnableConfig):
+            with timed_event(
+                logger,
+                "graph.node",
+                level=logging.DEBUG,
+                node=name,
+                step=state.get("step"),
+            ) as event:
+                update = await run_node(state, config)
+                event["terminal_reason"] = update.get("terminal_reason")
+                return update
+
+        graph.add_node(name, measured)
+
+    add_node("ingest", ingest)
+    add_node("decide", decide)
+    add_node("validate_action", validate_action)
+    add_node("execute", execute)
+    add_node("normalize", normalize)
     graph.add_edge(START, "ingest")
     graph.add_conditional_edges(
         "ingest", lambda state: END if state.get("terminal_status") else "decide"

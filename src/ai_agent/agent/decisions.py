@@ -1,3 +1,4 @@
+import json
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,6 +13,14 @@ class ActionDecision(BaseModel):
     tool_call_id: str = Field(min_length=1)
     name: str = Field(min_length=1)
     arguments: dict[str, object]
+
+    def normalized_arguments(self, schema: type[BaseModel]) -> dict[str, object]:
+        return schema.model_validate_json(
+            json.dumps(self.arguments), strict=True
+        ).model_dump(mode="json", by_alias=True)
+
+    def signature(self, arguments: dict[str, object]) -> str:
+        return json.dumps([self.name, arguments], sort_keys=True)
 
 
 class FinishDecision(BaseModel):

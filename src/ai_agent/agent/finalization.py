@@ -171,6 +171,8 @@ async def _generate_proposal(
     hypotheses: list[Hypothesis],
     state: InvestigationState,
     control: ExecutionControl,
+    *,
+    structured: bool,
 ) -> _Proposal | None:
     catalog = {
         "evidence": [
@@ -201,13 +203,16 @@ async def _generate_proposal(
         ),
         ChatMessage("user", json.dumps(catalog, ensure_ascii=False)),
     ]
+    response_options = (
+        {"response_schema": _Proposal.model_json_schema()} if structured else {}
+    )
     for attempt in range(2):
         try:
             async with control.bounded(state):
                 if attempt:
                     await asyncio.sleep(0.05)
                     control.check(state)
-                response = await provider.chat(messages)
+                response = await provider.chat(messages, **response_options)
             control.check(state)
             if response.tool_calls or not response.content:
                 raise ValueError("Expected a JSON text response")
@@ -267,6 +272,7 @@ async def finalize_investigation(
     finished_at: datetime | None = None,
     is_cancel_requested: Callable[[str], bool] | None = None,
     clock: Callable[[], float] = time,
+    structured: bool = False,
 ) -> AIResultCallback:
     context = state["context"]
     if str(context.investigation_id) != state["investigation_id"]:
@@ -311,7 +317,12 @@ async def finalize_investigation(
             control.check(state)
             if evidence:
                 proposal = await _generate_proposal(
-                    provider, evidence, hypotheses, state, control
+                    provider,
+                    evidence,
+                    hypotheses,
+                    state,
+                    control,
+                    structured=structured,
                 )
             control.check(state)
         except RunStopped as exc:

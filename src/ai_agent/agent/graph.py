@@ -1,5 +1,4 @@
 import asyncio
-import json
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from time import time
@@ -193,9 +192,7 @@ def build_graph(
             reason = "tool_call_limit"
         else:
             try:
-                args = schema.model_validate_json(
-                    json.dumps(action.arguments), strict=True
-                ).model_dump(mode="json", by_alias=True)
+                args = action.normalized_arguments(schema)
                 context = state["context"]
                 if action.name == "get_incident_context":
                     if str(args.get("incident_id")) != str(context.incident_id) or str(
@@ -216,7 +213,7 @@ def build_graph(
                 allowed_services = {str(item) for item in context.service_ids}
                 if any(str(item) not in allowed_services for item in service_ids):
                     raise ValueError("Service outside investigation scope")
-                signature = json.dumps([action.name, args], sort_keys=True)
+                signature = action.signature(args)
                 if signature in state["action_history"]:
                     raise ValueError("Repeated action")
             except ValidationError, ValueError, TypeError:

@@ -52,6 +52,28 @@ def test_provider_can_be_created_without_connecting_to_server():
     assert provider is not None
 
 
+def test_chat_requests_a_constrained_json_object():
+    schema = {"type": "object", "additionalProperties": False}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["response_format"] == {"type": "json_object", "schema": schema}
+        assert "tools" not in body
+        return httpx.Response(
+            200, json={"choices": [{"message": {"role": "assistant", "content": "{}"}}]}
+        )
+
+    async def call_chat():
+        async with httpx.AsyncClient(
+            base_url="http://localhost:8080/v1/", transport=httpx.MockTransport(respond)
+        ) as client:
+            return await LlamaCppProvider(Settings(_env_file=None), client).chat(
+                [ChatMessage("user", "Return an object")], response_schema=schema
+            )
+
+    assert asyncio.run(call_chat()).content == "{}"
+
+
 def test_chat_preserves_system_user_and_assistant_messages():
     requests = []
 

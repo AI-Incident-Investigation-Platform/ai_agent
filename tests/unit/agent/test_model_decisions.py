@@ -1,0 +1,92 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from ai_agent.agent.model_decisions import ModelDecisions
+from ai_agent.application.contracts import StartAIRequest
+from ai_agent.application.mappers import to_graph_state
+from ai_agent.llm.errors import LLMResponseError
+from ai_agent.llm.types import ChatCompletion
+from ai_agent.mcp.safe_tools import SearchLogsArgs
+
+EXAMPLE = (
+    Path(__file__).resolve().parents[3]
+    / "docs/contracts/examples/ai-start.request.json"
+)
+
+
+@pytest.mark.parametrize("extra_args", [{}, {"project_id": "untrusted-project"}])
+def test_schema_mode_binds_scope_and_rejects_model_scope_overrides(extra_args):
+    state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
+
+    class Model:
+        async def chat(self, messages, *, tools=None, response_schema=None):
+            assert tools is None
+            action_schema = response_schema["oneOf"][0]
+            assert action_schema["properties"]["name"] == {"const": "search_logs"}
+            args = action_schema["properties"]["arguments"]["properties"]
+            assert "project_id" not in args
+            return ChatCompletion(
+                json.dumps(
+                    {
+                        "kind": "action",
+                        "name": "search_logs",
+                        "arguments": {"query": "HTTP 500", "limit": 5, **extra_args},
+                    }
+                )
+            )
+
+    decisions = ModelDecisions(
+        Model(), {"search_logs": SearchLogsArgs}, mode="json_schema"
+    )
+    if extra_args:
+        with pytest.raises(LLMResponseError):
+            asyncio.run(decisions.decide(state))
+        return
+    result = asyncio.run(decisions.decide(state))
+    assert result.arguments == {
+        "project_id": str(state["context"].project_id),
+        "environment_id": str(state["context"].environment_id),
+        "service_ids": [str(item) for item in state["context"].service_ids],
+        "from": "2026-10-19T14:05:00Z",
+        "to": "2026-10-19T14:40:00Z",
+        "query": "HTTP 500",
+        "limit": 5,
+    }
+
+
+def test_schema_mode_requests_a_finish_when_model_repeats_a_normalized_action():
+    state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
+    repeat = json.dumps(
+        {
+            "kind": "action",
+            "name": "search_logs",
+            "arguments": {"query": "500", "limit": 1},
+        }
+    )
+    schemas = []
+
+    class Model:
+        async def chat(self, messages, *, response_schema=None):
+            schemas.append(response_schema)
+            if "oneOf" in response_schema:
+                return ChatCompletion(repeat)
+            assert response_schema["properties"]["kind"]["const"] == "finish"
+            return ChatCompletion(
+                '{"kind":"finish","reason":"Already checked the logs"}'
+            )
+
+    async def scenario():
+        decisions = ModelDecisions(
+            Model(), {"search_logs": SearchLogsArgs}, mode="json_schema"
+        )
+        action = await decisions.decide(state)
+        state["action_history"] = [
+            action.signature(action.normalized_arguments(SearchLogsArgs))
+        ]
+        return await decisions.decide(state)
+
+    assert asyncio.run(scenario()).kind == "finish"
+    assert len(schemas) == 3

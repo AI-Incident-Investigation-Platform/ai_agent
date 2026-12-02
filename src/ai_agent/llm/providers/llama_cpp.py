@@ -52,6 +52,7 @@ class LlamaCppProvider:
         messages: Sequence[ChatMessage],
         *,
         tools: Sequence[dict[str, object]] | None = None,
+        response_schema: dict[str, object] | None = None,
     ) -> ChatCompletion:
         if not messages:
             raise ValueError("At least one chat message is required")
@@ -65,6 +66,13 @@ class LlamaCppProvider:
         }
         if tools is not None:
             payload["tools"] = list(tools)
+        if response_schema is not None:
+            if tools is not None:
+                raise ValueError("JSON schema and native tools are mutually exclusive")
+            payload["response_format"] = {
+                "type": "json_object",
+                "schema": response_schema,
+            }
         try:
             async with asyncio.timeout(self._settings.llm_timeout_seconds):
                 if self._client is not None:

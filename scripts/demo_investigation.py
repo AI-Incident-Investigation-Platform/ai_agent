@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def main(full: bool) -> int:
+def main(full: bool, live: bool) -> int:
     if any(shutil.which(command) is None for command in ("initdb", "pg_ctl")):
         print("Нужен локальный PostgreSQL с initdb и pg_ctl в PATH.", file=sys.stderr)
         return 1
@@ -51,16 +51,17 @@ def main(full: bool) -> int:
                 "AI_AGENT_TEST_POSTGRES_DSN": (
                     f"host={directory} dbname=postgres user=ai_demo"
                 ),
-                "AI_AGENT_RUN_LIVE_LLM": "0",
+                "AI_AGENT_RUN_LIVE_LLM": "1" if live else "0",
             }
-            args = (
-                []
-                if full
-                else [
+            if live:
+                args = [
                     "-s",
-                    "tests/integration/application/test_run_worker.py",
+                    "tests/integration/application/test_live_investigation.py",
                 ]
-            )
+            elif full:
+                args = []
+            else:
+                args = ["-s", "tests/integration/application/test_run_worker.py"]
             return subprocess.run(
                 [sys.executable, "-m", "pytest", "-q", "-rs", *args],
                 cwd=ROOT,
@@ -77,5 +78,8 @@ def main(full: bool) -> int:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--full", action="store_true")
-    raise SystemExit(main(parser.parse_args().full))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--full", action="store_true")
+    mode.add_argument("--live", action="store_true")
+    args = parser.parse_args()
+    raise SystemExit(main(args.full, args.live))

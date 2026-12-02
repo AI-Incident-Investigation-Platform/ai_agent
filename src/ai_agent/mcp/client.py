@@ -188,13 +188,13 @@ class MCPToolClient:
         if not isinstance(payload, dict):
             raise MCPProtocolError("MCP tool result must be an object")
         try:
-            payload_size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            raw_payload = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         except (TypeError, ValueError) as exc:
             raise MCPProtocolError("MCP tool result is not JSON-compatible") from exc
-        if payload_size > self._max_result_bytes:
+        if len(raw_payload) > self._max_result_bytes:
             raise MCPProtocolError("MCP result exceeds size limit")
         try:
-            return ToolResult.model_validate(payload, strict=True)
+            return ToolResult.model_validate_json(raw_payload, strict=True)
         except ValidationError as exc:
             raise MCPProtocolError("MCP tool result violates draft schema") from exc
 

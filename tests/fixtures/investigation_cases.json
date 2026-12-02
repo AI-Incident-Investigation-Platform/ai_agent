@@ -1,0 +1,53 @@
+[
+  {
+    "id": "postgres-pool-exhaustion",
+    "alert": "Payment service returns HTTP 500 and requests wait on the database pool. Check database pool timeout metrics.",
+    "ground_truth": "The connection pool reached its configured limit.",
+    "tool": "query_prometheus",
+    "query_id": "db_pool_timeouts",
+    "source": "synthetic-pool-timeouts"
+  },
+  {
+    "id": "bad-deployment",
+    "alert": "Checkout HTTP 503 after deployment. Check application logs.",
+    "ground_truth": "A deployment shipped an invalid database configuration.",
+    "tool": "search_logs",
+    "query": "configuration error",
+    "log": "Checkout startup failed: required database configuration missing",
+    "source": "synthetic-deployment-log"
+  },
+  {
+    "id": "latency-cascade",
+    "alert": "Checkout also slowed down while its upstream timed out. Check p95 request latency.",
+    "ground_truth": "An upstream slowdown exhausted checkout's request workers.",
+    "tool": "query_prometheus",
+    "query_id": "http_p95_latency",
+    "source": "synthetic-http-latency"
+  },
+  {
+    "id": "oom-restarts",
+    "alert": "Catalog pods are restarting. Check application logs around the restarts.",
+    "ground_truth": "The catalog container exceeded its memory limit.",
+    "tool": "search_logs",
+    "query": "restart memory",
+    "log": "Catalog previous container exited with OOMKilled",
+    "source": "synthetic-catalog-log"
+  },
+  {
+    "id": "rabbitmq-consumer-lag",
+    "alert": "Order notifications are delayed. Check logs for RabbitMQ consumer errors.",
+    "ground_truth": "A consumer stopped acknowledging delivered messages.",
+    "tool": "search_logs",
+    "query": "consumer acknowledgement",
+    "log": "Notification worker timed out before acknowledging the message",
+    "source": "synthetic-notification-log"
+  },
+  {
+    "id": "dragonflydb-outage",
+    "alert": "Cached requests are intermittently failing. Check dependency error logs.",
+    "ground_truth": "DragonflyDB is unavailable. The captured diagnostic source cannot confirm it.",
+    "tool": "search_logs",
+    "query": "dependency connection",
+    "source": null
+  }
+]

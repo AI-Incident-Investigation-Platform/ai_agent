@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -12,6 +14,7 @@ class Settings(BaseSettings):
     llm_connect_timeout_seconds: float = Field(default=5, gt=0)
     llm_max_tokens: int = Field(default=512, gt=0)
     llm_temperature: float = Field(default=0, ge=0, le=2)
+    llm_action_mode: Literal["native", "json_schema"] = "native"
     mcp_url: AnyHttpUrl | None = None
     mcp_token: SecretStr | None = None
     mcp_connect_timeout_seconds: float = Field(default=10, gt=0, le=60)

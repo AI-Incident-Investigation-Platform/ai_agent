@@ -94,7 +94,9 @@ class RunWorker:
                         if name in tools
                     }
                     graph = build_graph(
-                        ModelDecisions(self.model, schemas),
+                        ModelDecisions(
+                            self.model, schemas, mode=self.settings.llm_action_mode
+                        ),
                         SafeToolExecutor(state["context"], mcp),
                         schemas,
                         checkpointer=saver,
@@ -153,7 +155,10 @@ class RunWorker:
                 conn, request, len(state.get("observations", []))
             )
             result = await finalize_investigation(
-                state, self.model, is_cancel_requested=lambda _: cancel_requested
+                state,
+                self.model,
+                is_cancel_requested=lambda _: cancel_requested,
+                structured=self.settings.llm_action_mode == "json_schema",
             )
             if not await self.registry.finish(conn, result):
                 state["terminal_status"] = "canceled"

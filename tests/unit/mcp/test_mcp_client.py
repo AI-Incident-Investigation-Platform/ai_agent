@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -158,6 +159,29 @@ def test_native_is_error_is_distinct_from_application_status():
             await facade.call("search_logs", {})
 
     asyncio.run(scenario())
+
+
+def test_source_timestamp_uses_strict_json_validation():
+    payload = {
+        **PAYLOAD,
+        "source_refs": [
+            {
+                "source_type": "loki",
+                "source_id": "log-1",
+                "observed_at": "2026-10-19T14:35:08Z",
+            }
+        ],
+    }
+
+    async def scenario():
+        response = CallToolResult(content=[], structuredContent=payload)
+        facade = client(FakeSession(response=response))
+        await facade.discover()
+        return await facade.call("search_logs", {})
+
+    assert asyncio.run(scenario()).source_refs[0].observed_at == datetime(
+        2026, 10, 19, 14, 35, 8, tzinfo=UTC
+    )
 
 
 def test_bad_native_call_response_is_rejected():

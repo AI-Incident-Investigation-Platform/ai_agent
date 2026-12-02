@@ -31,4 +31,5 @@ class ChatProvider(Protocol):
         messages: Sequence[ChatMessage],
         *,
         tools: Sequence[dict[str, object]] | None = None,
+        response_schema: dict[str, object] | None = None,
     ) -> ChatCompletion: ...

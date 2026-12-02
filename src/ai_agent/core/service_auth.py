@@ -4,6 +4,8 @@ import httpx
 import jwt
 from fastapi import HTTPException
 
+from ai_agent.application.delivery import CallbackKind, DeliveryOutcome
+
 
 class IncidentsAuthorization:
     def __init__(self, auth_url: str):
@@ -38,33 +40,51 @@ class IncidentsAuthorization:
             raise HTTPException(403, "Service permission denied")
 
 
-class ResultDelivery:
+class CallbackDelivery:
     def __init__(self, auth_url: str, incidents_url: str, secret: str):
         self.token_url = f"{auth_url.rstrip('/')}/internal/v1/oauth/token"
-        self.result_url = f"{incidents_url.rstrip('/')}/internal/v1/ai/results"
+        self.callback_url = f"{incidents_url.rstrip('/')}/internal/v1/ai"
         self.credentials = httpx.BasicAuth("ai-backend", secret)
 
-    async def __call__(self, result: dict) -> bool:
+    async def __call__(self, kind: CallbackKind, payload: dict) -> DeliveryOutcome:
+        resource = {"event": "events", "result": "results"}[kind]
         try:
-            async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+            async with (
+                asyncio.timeout(10),
+                httpx.AsyncClient(timeout=5, follow_redirects=False) as client,
+            ):
                 token = await client.post(
                     self.token_url,
                     auth=self.credentials,
                     data={
                         "grant_type": "client_credentials",
                         "audience": "main-ai-sink",
-                        "scope": "incidents.ai.results",
+                        "scope": f"incidents.ai.{resource}",
                     },
                 )
-                token.raise_for_status()
+                if token.status_code != 200:
+                    return self._failure(token.status_code)
+                access_token = token.json()["access_token"]
+                if not isinstance(access_token, str) or not access_token:
+                    return DeliveryOutcome.REJECTED
                 response = await client.post(
-                    self.result_url,
-                    json=result,
-                    headers={"Authorization": f"Bearer {token.json()['access_token']}"},
+                    f"{self.callback_url}/{resource}",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {access_token}"},
                 )
                 if response.status_code != 202:
-                    return False
+                    return self._failure(response.status_code)
                 ack = response.json()
-                return ack.get("accepted") is True or ack.get("deduplicated") is True
-        except httpx.HTTPError, ValueError, KeyError, AttributeError, TypeError:
-            return False
+                if ack.get("accepted") is True or ack.get("deduplicated") is True:
+                    return DeliveryOutcome.ACKNOWLEDGED
+                return DeliveryOutcome.REJECTED
+        except httpx.RequestError, TimeoutError:
+            return DeliveryOutcome.RETRY
+        except ValueError, KeyError, AttributeError, TypeError:
+            return DeliveryOutcome.REJECTED
+
+    @staticmethod
+    def _failure(status: int) -> DeliveryOutcome:
+        if 500 <= status <= 599 or status in {408, 429}:
+            return DeliveryOutcome.RETRY
+        return DeliveryOutcome.REJECTED

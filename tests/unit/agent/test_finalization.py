@@ -313,3 +313,26 @@ def test_finalization_uses_deadline_from_investigation():
     assert result.report is None
     assert len(result.evidence) == 1
     assert not model.calls
+
+
+def test_final_report_caps_evidence_and_preserves_only_valid_links():
+    current = state()
+    original = current["evidence"][0]
+    for index in range(200):
+        current["evidence"].append(
+            {
+                **original,
+                "id": str(UUID(int=index + 1024)),
+                "summary": "я" * 500,
+                "excerpt": "ф" * 500,
+                "hypothesis_ids": [str(UUID(int=99))],
+                "source": {**original["source"], "source_id": f"log-{index}"},
+            }
+        )
+    result = finalize(current, FakeLLM('{"symptom_evidence_ids": []}'))
+    assert 1 < len(result.evidence) < len(current["evidence"])
+    assert len(result.model_dump_json().encode()) <= 512 * 1024
+    assert all(not item.hypothesis_ids for item in result.evidence[1:])
+    assert result.report.evidence_ids == [item.id for item in result.evidence]
+    assert result.report.timeline_entry_ids == [entry.id for entry in result.timeline]
+    assert any("размера" in text for text in result.report.limitations)

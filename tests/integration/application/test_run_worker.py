@@ -9,13 +9,16 @@ from uuid import uuid4
 import httpx
 import pytest
 from psycopg import AsyncConnection, sql
+from psycopg.types.json import Jsonb
 
 from ai_agent.api.app import create_app
+from ai_agent.application.contracts import InvestigationEvent
+from ai_agent.application.delivery import DeliveryOutcome
 from ai_agent.application.services.run_worker import RunWorker
 from ai_agent.core.config import Settings
 from ai_agent.llm.types import ChatCompletion, ToolCall
 from ai_agent.mcp.client import ToolResult
-from ai_agent.persistence.checkpoints import migrate_checkpoints
+from ai_agent.persistence.checkpoints import connect_storage, migrate_checkpoints
 from ai_agent.persistence.runs import migrate_runs
 
 EXAMPLE = (
@@ -81,7 +84,7 @@ class DemoMCP:
                         "timestamp": "2026-10-19T14:35:08Z",
                         "service_name": "payment",
                         "level": "error",
-                        "message": "Synthetic HTTP 500",
+                        "message": "Synthetic HTTP 500 password=private-test-marker",
                     }
                 ],
                 "truncated": False,
@@ -110,10 +113,45 @@ def test_incidents_protocol_and_durable_worker():
                 await migrate_checkpoints(settings)
                 await migrate_runs(settings)
                 await verify_run()
+                await verify_legacy_result()
             finally:
                 await admin.execute(
                     sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
                 )
+
+    async def verify_legacy_result():
+        run_id, event_id = uuid4(), uuid4()
+        legacy = json.loads((EXAMPLE.parent / "ai-result.callback.json").read_text())
+        legacy.update(investigation_id=str(run_id), event_id=str(event_id))
+        legacy["report"]["investigation_id"] = str(run_id)
+        for record in legacy["hypotheses"] + legacy["evidence"]:
+            record["investigation_id"] = str(run_id)
+        async with connect_storage(settings) as db:
+            await db.execute(
+                """INSERT INTO ai_runs
+                   (id, request_key, request_hash, request, status, accepted_at,
+                    deadline_at, result, next_delivery_at, delivery_attempts)
+                   VALUES (%s, %s, 'legacy', '{}', 'completed', now(),
+                           now(), %s, now(), 3)""",
+                (run_id, str(run_id), Jsonb(legacy)),
+            )
+        await migrate_runs(settings)
+        await migrate_runs(settings)
+        async with connect_storage(settings) as db:
+            cursor = await db.execute(
+                """SELECT kind, sequence, payload, attempts, delivered_at
+                   FROM ai_callback_outbox WHERE run_id = %s""",
+                (run_id,),
+            )
+            assert await cursor.fetchall() == [
+                {
+                    "kind": "result",
+                    "sequence": 1,
+                    "payload": legacy,
+                    "attempts": 3,
+                    "delivered_at": None,
+                }
+            ]
 
     async def verify_run():
         authorized = []
@@ -124,9 +162,16 @@ def test_incidents_protocol_and_durable_worker():
             assert authorization == "Bearer test-service-token"
             authorized.append(action)
 
-        async def deliver(result):
-            deliveries.append(result)
-            return True
+        async def deliver(kind, payload):
+            deliveries.append((kind, payload))
+            if kind == "result":
+                return DeliveryOutcome.ACKNOWLEDGED
+            event = InvestigationEvent.model_validate(payload)
+            if event.sequence == 1 and len(deliveries) == 1:
+                return DeliveryOutcome.RETRY
+            if event.type == "investigation.progress":
+                return DeliveryOutcome.REJECTED
+            return DeliveryOutcome.ACKNOWLEDGED
 
         @asynccontextmanager
         async def connect(_):
@@ -175,10 +220,70 @@ def test_incidents_protocol_and_durable_worker():
                 await asyncio.gather(worker().run_once(), worker().run_once())
             ) == [False, True]
             assert mcp.calls == 1
-            await worker().run_once()
             result = await client.get(f"{PATH}/{first_id}/result")
             stored = result.json()
-            assert stored == deliveries[0]
+            assert deliveries == []
+            await migrate_runs(settings)
+            interrupted_deliveries = []
+
+            async def interrupt_delivery(kind, payload):
+                interrupted_deliveries.append((kind, payload))
+                raise asyncio.CancelledError
+
+            with pytest.raises(asyncio.CancelledError):
+                await RunWorker(settings, deliver=interrupt_delivery).deliver_once()
+
+            async with connect_storage(settings) as db:
+                attempt = await (
+                    await db.execute(
+                        """SELECT attempts, next_attempt_at > now() AS delayed
+                           FROM ai_callback_outbox
+                           WHERE run_id = %s AND sequence = 1""",
+                        (first_id,),
+                    )
+                ).fetchone()
+            assert attempt == {"attempts": 1, "delayed": True}
+            assert not await worker().deliver_once()
+            async with connect_storage(settings) as db:
+                await db.execute(
+                    """UPDATE ai_callback_outbox SET next_attempt_at = now()
+                       WHERE run_id = %s AND sequence = 1""",
+                    (first_id,),
+                )
+            assert await worker().deliver_once()
+            async with connect_storage(settings) as db:
+                await db.execute(
+                    """UPDATE ai_callback_outbox SET next_attempt_at = now()
+                       WHERE run_id = %s AND sequence = 1""",
+                    (first_id,),
+                )
+            for _ in range(5):
+                assert await worker().deliver_once()
+            assert interrupted_deliveries[0] == deliveries[0] == deliveries[1]
+            assert deliveries[-1] == ("result", stored)
+            assert "private-test-marker" not in repr(deliveries)
+            events = [payload for kind, payload in deliveries[1:] if kind == "event"]
+            assert [event["sequence"] for event in events] == [1, 2, 3, 4]
+            assert [event["type"] for event in events] == [
+                "investigation.pending",
+                "investigation.started",
+                "investigation.progress",
+                "investigation.inconclusive",
+            ]
+            assert len({event["event_id"] for event in events}) == 4
+            async with connect_storage(settings) as db:
+                rejected = await (
+                    await db.execute(
+                        """SELECT attempts, failure_reason FROM ai_callback_outbox
+                           WHERE run_id = %s AND sequence = 3""",
+                        (first_id,),
+                    )
+                ).fetchone()
+            assert rejected == {"attempts": 1, "failure_reason": "callback_rejected"}
+            assert not await worker().deliver_once()
+            print(
+                "Доставка → повтор с тем же ID, отказ без повтора, итог после событий"
+            )
             assert stored["status"] == "inconclusive"
             assert stored["evidence"][0]["source"]["source_type"] == "loki"
             assert len(stored["timeline"]) == 1
@@ -188,8 +293,34 @@ def test_incidents_protocol_and_durable_worker():
 
             admitted = await client.post(PATH, json=second, headers=second_headers)
             assert admitted.status_code == 202
+            async with connect_storage(settings) as db:
+                await db.execute(
+                    """UPDATE ai_callback_outbox SET attempts = 7
+                       WHERE run_id = %s AND sequence = 1""",
+                    (second_id,),
+                )
+            with pytest.raises(asyncio.CancelledError):
+                await RunWorker(settings, deliver=interrupt_delivery).deliver_once()
             assert (await client.post(f"{PATH}/{second_id}/cancel")).status_code == 202
             assert await worker().run_once()
+            assert not await worker().deliver_once()
+            async with connect_storage(settings) as db:
+                await db.execute(
+                    """UPDATE ai_callback_outbox SET next_attempt_at = now()
+                       WHERE run_id = %s AND sequence = 1""",
+                    (second_id,),
+                )
+            assert await worker().deliver_once()
+            assert deliveries[-1][1]["type"] == "investigation.canceled"
+            async with connect_storage(settings) as db:
+                exhausted = await (
+                    await db.execute(
+                        """SELECT attempts, failure_reason FROM ai_callback_outbox
+                           WHERE run_id = %s AND sequence = 1""",
+                        (second_id,),
+                    )
+                ).fetchone()
+            assert exhausted == {"attempts": 8, "failure_reason": "attempts_exhausted"}
             canceled = await client.get(f"{PATH}/{second_id}/result")
             assert canceled.json()["status"] == "canceled"
             assert mcp.calls == 1
@@ -217,6 +348,15 @@ def test_incidents_protocol_and_durable_worker():
             running = asyncio.create_task(interrupted.run_once())
             try:
                 await asyncio.wait_for(reached_checkpoint.wait(), 5)
+                async with connect_storage(settings) as db:
+                    progress = await (
+                        await db.execute(
+                            """SELECT payload FROM ai_callback_outbox
+                               WHERE run_id = %s AND event_key = 'progress:1'""",
+                            (abandoned_id,),
+                        )
+                    ).fetchone()
+                assert progress["payload"]["type"] == "investigation.progress"
                 assert not await worker().run_once()
             finally:
                 running.cancel()

@@ -43,10 +43,22 @@ def test_accepts_only_incidents_service_token_with_correct_audience_and_scope():
         assert error.value.status_code == status
 
 
-def test_result_delivery_accepts_backend_duplicate_ack(monkeypatch):
+@pytest.mark.parametrize(
+    ("kind", "reply", "expected"),
+    [
+        ("result", 202, "acknowledged"),
+        ("event", 503, "retry"),
+        ("event", 422, "rejected"),
+        ("event", 202, "acknowledged"),
+        ("event", 0, "retry"),
+    ],
+)
+def test_callbacks_classify_receiver_outcomes(monkeypatch, kind, reply, expected):
     import httpx
 
-    from ai_agent.core.service_auth import ResultDelivery
+    from ai_agent.core.service_auth import CallbackDelivery
+
+    resource = {"event": "events", "result": "results"}[kind]
 
     def handler(request):
         if request.url.host == "auth":
@@ -54,14 +66,16 @@ def test_result_delivery_accepts_backend_duplicate_ack(monkeypatch):
             assert request.url.path == "/internal/v1/oauth/token"
             assert request.headers["Authorization"].startswith("Basic ")
             assert b"audience=main-ai-sink" in request.content
-            assert b"scope=incidents.ai.results" in request.content
+            assert f"scope=incidents.ai.{resource}".encode() in request.content
             return httpx.Response(200, json={"access_token": "test-token"})
-        assert request.url.path == "/internal/v1/ai/results"
+        assert request.url.path == f"/internal/v1/ai/{resource}"
         assert request.headers["Authorization"] == "Bearer test-token"
         assert b"same-event" in request.content
-        return httpx.Response(202, json={"accepted": False, "deduplicated": True})
+        if reply == 0:
+            raise httpx.ReadTimeout("Receiver took too long")
+        return httpx.Response(reply, json={"accepted": False, "deduplicated": True})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     monkeypatch.setattr(httpx, "AsyncClient", lambda **_: client)
-    delivery = ResultDelivery("http://auth", "http://incidents", "test-secret")
-    assert asyncio.run(delivery({"event_id": "same-event"}))
+    delivery = CallbackDelivery("http://auth", "http://incidents", "test-secret")
+    assert asyncio.run(delivery(kind, {"event_id": "same-event"})) == expected

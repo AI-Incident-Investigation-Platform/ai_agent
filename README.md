@@ -20,32 +20,116 @@ uv run --locked python scripts/demo_investigation.py
 приём и повтор запроса, отмену, Evidence после прерывания воркера и повторы
 доставки. Модель, MCP и получатель callbacks в этом прогоне тестовые.
 
-### Демо с локальной Qwen
+## Демо из терминала
+
+Сценарии используют FastAPI с тестовой авторизацией, настоящий воркер,
+LangGraph, локальный MCP Streamable HTTP и PostgreSQL. MCP отдаёт синтетические
+логи, метрики и снимок кода. `--completed` использует детерминированную
+демо-модель. `--live-code` запускает тот же инцидент с локальной Qwen.
+`--live` показывает отдельный случай, где одного лога недостаточно.
+
+### 1. Подготовка
+
+```sh
+uv sync --locked
+export AI_AGENT_LOG_LEVEL=INFO
+AI_DEMO_DIR=$(mktemp -d /tmp/ai-demo.XXXXXX)
+set -o pipefail
+```
+
+По умолчанию каждый сценарий использует временную PostgreSQL. Для
+`--keep` укажите отдельную локальную базу и существующую схему через
+`AI_AGENT_CHECKPOINT_DSN` и `AI_AGENT_CHECKPOINT_SCHEMA`. Для уже
+созданной локальной базы на Mac:
+
+```sh
+AI_PG_HOME="$HOME/.local/share/ai-agent"
+AI_PG_DIR="$AI_PG_HOME/postgres"
+if ! pg_ctl -D "$AI_PG_DIR" status >/dev/null 2>&1; then
+  pg_ctl -D "$AI_PG_DIR" -l "$AI_PG_HOME/postgres.log" \
+    -o "-h 127.0.0.1 -p 55432 -k $AI_PG_DIR" -w start
+fi
+export AI_AGENT_CHECKPOINT_DSN="host=$AI_PG_DIR port=55432 dbname=ai_agent user=ai_demo"
+export AI_AGENT_CHECKPOINT_SCHEMA=ai_checkpoints
+```
+
+Для настройки новой базы см. «Запуск API и воркера» ниже.
+
+### 2. Расследование HTTP 500 в payment-service
+
+```sh
+uv run --locked python scripts/demo_investigation.py --completed \
+  2>&1 | tee "$AI_DEMO_DIR/completed.log"
+```
+
+Добавьте `--keep`, если хотите открыть результат в DataGrip.
+
+1. Алерт сообщает о всплеске HTTP 500 на `POST /payments`.
+2. Лог Loki показывает, что запрос упал на получении соединения
+   в `payments/repository.py:39`, и даёт хеш развёрнутого коммита.
+3. Два запроса к Prometheus показывают рост HTTP 5xx с 0 до 18 в секунду
+   и заполнение пула с 4 до 20 занятых соединений из 20.
+4. `github_get_file` читает локальный снимок кода на этом коммите. На строке
+   42 ранний возврат при повторе платежа пропускает `pool.release(conn)`.
+5. `GET /result` читает из PostgreSQL отчёт с причиной, четырьмя Evidence,
+   рекомендацией по освобождению соединения и проверкой для разработчика.
+
+Инструмент кода доступен только в локальном демо и отдаёт один заданный
+снимок. GitHub-адрес в отчёте синтетический. Отдельная проверка сценария
+разрешает `completed` при наличии всех четырёх источников. Если снимок
+недоступен, итог расследования — `inconclusive`.
+
+### 3. Сценарий с живой Qwen
 
 В отдельном терминале запустите `llama-server`:
 
 ```sh
 llama-server -hf 'Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M' \
-  --jinja --flash-attn on --ctx-size 8192 --host 127.0.0.1 --port 8080
+  --jinja --flash-attn on --ctx-size 8192 --host 127.0.0.1 --port 8080 --no-ui
 ```
 
-Затем запустите расследование:
+В терминале проекта проверьте готовность модели и запустите расследование:
 
 ```sh
-uv run --locked python scripts/demo_investigation.py --live
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8080/v1/models | jq -r '.data[].id'
+export AI_AGENT_LLM_BASE_URL=http://127.0.0.1:8080/v1
+export AI_AGENT_LLM_MODEL='Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M'
+uv run --locked python scripts/demo_investigation.py --live-code \
+  2>&1 | tee "$AI_DEMO_DIR/live-code.log"
+uv run --locked python scripts/demo_investigation.py --live \
+  2>&1 | tee "$AI_DEMO_DIR/live.log"
 ```
 
-Скрипт проверяет наличие модели в `/v1/models`, поднимает временную PostgreSQL
-и настоящий локальный MCP Streamable HTTP на синтетических данных. Живая Qwen
-выбирает действие, воркер сохраняет Evidence и связанный RCA. Для единственного
-лога ожидается `inconclusive`: наблюдение подтверждает симптом, причина требует
-дополнительных данных.
+В `--live-code` Qwen выбирает инструменты и аргументы в режиме `json_schema`,
+а затем формирует рекомендации по собранным данным. Для показа с
+фиксированным порядком и текстом используйте `--completed`. В `--live`
+доступна одна строка Loki для проверки `inconclusive`. Для отдельной
+проверки нативных вызовов см. [результаты AI-02](docs/tasks/AI-02_RESULT.md).
 
-Для этой модели используйте `AI_AGENT_LLM_ACTION_MODE=json_schema` в настройках
-воркера. Агент получает типизированное решение, добавляет область расследования
-из запроса и валидирует аргументы перед MCP. Демо само выбирает этот режим.
-Режим `native` ожидает структурированное поле `tool_calls`. Результаты замера
-этого режима для Qwen описаны в [AI-02](docs/tasks/AI-02_RESULT.md).
+### 4. Логи, DataGrip и тесты
+
+В каждом прогоне Start печатает `investigation_id`. По этому ID можно
+связать шаги с полученным RCA. Для краткого просмотра событий:
+
+```sh
+jq -Rr 'fromjson? | objects | select(.investigation_id != null) |
+  [.message, (.tool_name // "-"), (.outcome // "-"), (.duration_ms // "-")] | @tsv' \
+  "$AI_DEMO_DIR/completed.log" "$AI_DEMO_DIR/live-code.log" "$AI_DEMO_DIR/live.log"
+```
+
+Последний столбец — длительность в миллисекундах. Для показа на одном
+экране `AI_AGENT_LOG_LEVEL=WARNING` оставит шаги демо, фрагмент кода и RCA.
+С `AI_AGENT_LOG_LEVEL=DEBUG` при повторном прогоне будут видны узлы графа и
+операции с checkpoints. В DataGrip откройте `ai_checkpoints.ai_runs` и
+разверните `result`, чтобы увидеть RCA и Evidence. `--keep` создаёт новый
+ID при каждом запуске. Для просмотра исходящих событий используйте
+`ai_checkpoints.ai_callback_outbox` и фильтр по этому ID в `run_id`.
+
+Короткое демо отмены, перезапуска и повторной доставки запускается командой
+`uv run --locked python scripts/demo_investigation.py`. Полный набор —
+`uv run --locked python scripts/demo_investigation.py --full`.
+Эти два режима используют временные базы.
 
 ## Запуск API и воркера
 

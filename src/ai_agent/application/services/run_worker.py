@@ -3,6 +3,7 @@ import logging
 from datetime import UTC, datetime
 from time import perf_counter
 
+from ai_agent.agent.evidence import HypothesisVerifier
 from ai_agent.agent.finalization import finalize_investigation
 from ai_agent.agent.graph import build_graph
 from ai_agent.agent.model_decisions import ModelDecisions
@@ -34,12 +35,14 @@ class RunWorker:
         deliver: Delivery | None = None,
         model: ChatProvider | None = None,
         open_mcp=connect_mcp,
+        verify_hypothesis: HypothesisVerifier | None = None,
     ):
         self.settings = settings
         self.registry = RunRegistry(settings)
         self.deliver = deliver
         self.model = model or LlamaCppProvider(settings)
         self.open_mcp = open_mcp
+        self.verify_hypothesis = verify_hypothesis
 
     async def run_once(self) -> bool:
         async with self.registry.worker_session() as conn:
@@ -138,6 +141,7 @@ class RunWorker:
                         schemas,
                         checkpointer=saver,
                         is_cancel_requested=lambda _: cancel_requested,
+                        verify_hypothesis=self.verify_hypothesis,
                     )
                     current = state
                     published = 0

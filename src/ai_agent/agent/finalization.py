@@ -358,7 +358,7 @@ async def finalize_investigation(
             investigation_id=context.investigation_id,
             outcome=status,
             summary=(
-                f"Подтверждена гипотеза: {_clean(root.title, 200)}"
+                _clean(root.explanation)
                 if root
                 else "Недостаточно подтверждённых данных для установления причины"
             ),

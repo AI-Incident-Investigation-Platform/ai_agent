@@ -181,6 +181,40 @@ def test_missing_evidence_stays_pending_and_fake_reference_is_rejected():
         update_hypotheses(ctx, [proposal(str(UUID(int=7)))], [], updated_at=NOW)
 
 
+@pytest.mark.parametrize("source_ok", [True, False])
+def test_trusted_verifier_can_only_attach_a_cause_to_complete_evidence(source_ok):
+    ctx = context()
+    evidence = collect_evidence(
+        ctx, action(ctx), result(truncated=not source_ok), [], collected_at=NOW
+    )
+    confirmed = Hypothesis(
+        id=UUID(int=42),
+        investigation_id=ctx.investigation_id,
+        title="Verified cause",
+        explanation="Verified by the test adapter",
+        status="supported",
+        confidence="medium",
+        evidence_ids=[UUID(evidence[0]["id"])],
+        updated_at=NOW,
+    )
+    hypotheses, relations = update_hypotheses(
+        ctx,
+        [],
+        evidence,
+        updated_at=NOW,
+        verify_hypothesis=lambda _context, _evidence: confirmed,
+    )
+    if source_ok:
+        assert Hypothesis.model_validate(hypotheses[0]) == confirmed
+        assert relations[str(confirmed.id)] == {
+            "for": [evidence[0]["id"]],
+            "against": [],
+        }
+    else:
+        assert hypotheses == []
+        assert relations == {}
+
+
 def test_hypothesis_limit_and_partial_evidence_cap_confidence():
     ctx = context()
     evidence = collect_evidence(

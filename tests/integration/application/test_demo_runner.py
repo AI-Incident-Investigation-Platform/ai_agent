@@ -7,6 +7,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def test_keep_cannot_run_the_full_suite_against_the_inspection_database():
+    process = subprocess.run(
+        [sys.executable, "scripts/demo_investigation.py", "--full", "--keep"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert process.returncode == 2
+    assert "--keep используется только вместе с --live" in process.stderr
+
+
 def test_live_demo_reports_unavailable_model_server_before_starting_postgres():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

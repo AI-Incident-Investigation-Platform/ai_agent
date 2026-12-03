@@ -1,4 +1,5 @@
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Literal
 from urllib.parse import urlsplit
@@ -21,6 +22,9 @@ _SOURCE_TYPES = {
     "get_incident_context": {"manual"},
 }
 _SAFE_ID = re.compile(r"[A-Za-z0-9._:/#-]{1,256}\Z")
+HypothesisVerifier = Callable[
+    [InvestigationContext, tuple[Evidence, ...]], Hypothesis | None
+]
 
 
 def _utc_timestamp(value: object) -> datetime | None:
@@ -278,6 +282,7 @@ def update_hypotheses(
     evidence: list[dict[str, object]],
     *,
     updated_at: datetime,
+    verify_hypothesis: HypothesisVerifier | None = None,
 ) -> tuple[list[dict[str, object]], dict[str, dict[str, list[str]]]]:
     if len(proposals) > 3:
         raise ValueError("No more than three hypotheses are allowed")
@@ -324,6 +329,27 @@ def update_hypotheses(
             "for": [str(item) for item in supporting],
             "against": [str(item) for item in opposing],
         }
+    if verify_hypothesis is not None:
+        verified = verify_hypothesis(context, tuple(evidence_by_id.values()))
+        if (
+            verified is not None
+            and verified.status == "supported"
+            and verified.investigation_id == context.investigation_id
+            and verified.title not in seen_titles
+            and str(verified.id) not in relations
+            and verified.evidence_ids
+            and all(
+                ref in evidence_by_id and evidence_by_id[ref].confidence_note is None
+                for ref in verified.evidence_ids
+            )
+        ):
+            if len(hypotheses) == 3:
+                del relations[hypotheses.pop()["id"]]
+            hypotheses.append(verified.model_dump(mode="json"))
+            relations[str(verified.id)] = {
+                "for": [str(ref) for ref in verified.evidence_ids],
+                "against": [],
+            }
     return hypotheses, relations
 
 

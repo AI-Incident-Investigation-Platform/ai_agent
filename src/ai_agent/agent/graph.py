@@ -18,6 +18,7 @@ from ai_agent.agent.decisions import (
     ToolExecutor,
 )
 from ai_agent.agent.evidence import (
+    HypothesisVerifier,
     collect_evidence,
     link_evidence,
     safe_source_refs,
@@ -45,6 +46,7 @@ def build_graph(
     clock: Callable[[], float] = time,
     budget_cap: ExecutionBudget | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
+    verify_hypothesis: HypothesisVerifier | None = None,
 ):
     control = ExecutionControl(is_cancel_requested, clock)
 
@@ -141,6 +143,7 @@ def build_graph(
                     decision.hypotheses,
                     state["evidence"],
                     updated_at=datetime.now(UTC),
+                    verify_hypothesis=verify_hypothesis,
                 )
             except ValidationError, ValueError, TypeError:
                 return {

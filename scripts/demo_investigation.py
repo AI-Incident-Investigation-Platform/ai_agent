@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import os
 import shutil
 import subprocess
@@ -6,10 +7,31 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import httpx
+
+from ai_agent.application.services.llm_probe import configured_model_is_listed
+from ai_agent.core.config import Settings
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main(full: bool, live: bool) -> int:
+    if live:
+        try:
+            model_listed = asyncio.run(configured_model_is_listed(Settings()))
+        except httpx.HTTPError, ValueError, KeyError, TypeError:
+            print(
+                "Не удалось проверить llama-server. Проверьте запуск модели "
+                "и AI_AGENT_LLM_BASE_URL.",
+                file=sys.stderr,
+            )
+            return 1
+        if not model_listed:
+            print(
+                "Модель из AI_AGENT_LLM_MODEL не найдена в /v1/models.", file=sys.stderr
+            )
+            return 1
+
     if any(shutil.which(command) is None for command in ("initdb", "pg_ctl")):
         print("Нужен локальный PostgreSQL с initdb и pg_ctl в PATH.", file=sys.stderr)
         return 1
@@ -77,9 +99,9 @@ def main(full: bool, live: bool) -> int:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Локальный прогон AI-расследования")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--full", action="store_true")
-    mode.add_argument("--live", action="store_true")
+    mode.add_argument("--full", action="store_true", help="все тесты без живой модели")
+    mode.add_argument("--live", action="store_true", help="Qwen и локальный MCP")
     args = parser.parse_args()
     raise SystemExit(main(args.full, args.live))

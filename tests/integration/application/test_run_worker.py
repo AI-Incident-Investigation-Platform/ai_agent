@@ -17,6 +17,7 @@ from ai_agent.application.delivery import DeliveryOutcome
 from ai_agent.application.services.run_worker import RunWorker
 from ai_agent.core.config import Settings
 from ai_agent.core.logging import JsonFormatter
+from ai_agent.llm.errors import LLMTransportError
 from ai_agent.llm.types import ChatCompletion, ToolCall
 from ai_agent.mcp.client import ToolResult
 from ai_agent.persistence.checkpoints import connect_storage, migrate_checkpoints
@@ -335,17 +336,16 @@ def test_incidents_protocol_and_durable_worker(caplog):
                 )
             ).status_code == 202
             reached_checkpoint = asyncio.Event()
+            release_model = asyncio.Event()
 
-            class InterruptedModel(DemoModel):
+            class PausedModel(DemoModel):
                 async def chat(self, messages, *, tools=None):
                     if tools and json.loads(messages[-1].content)["observations"]:
                         reached_checkpoint.set()
-                        await asyncio.Event().wait()
+                        await release_model.wait()
                     return await super().chat(messages, tools=tools)
 
-            interrupted = RunWorker(
-                settings, model=InterruptedModel(), open_mcp=connect
-            )
+            interrupted = RunWorker(settings, model=PausedModel(), open_mcp=connect)
             running = asyncio.create_task(interrupted.run_once())
             try:
                 await asyncio.wait_for(reached_checkpoint.wait(), 5)
@@ -369,6 +369,55 @@ def test_incidents_protocol_and_durable_worker(caplog):
             assert len(recovered.json()["evidence"]) == 1
             assert mcp.calls == 2
             print("Потеря воркера → failed, сохранённое Evidence доступно")
+
+            active_id = str(uuid4())
+            active = {**body, "investigation_id": active_id}
+            response = await client.post(
+                PATH, json=active, headers={"Idempotency-Key": active_id}
+            )
+            assert response.status_code == 202
+            reached_checkpoint.clear()
+            running = asyncio.create_task(interrupted.run_once())
+            try:
+                await asyncio.wait_for(reached_checkpoint.wait(), 5)
+                assert (
+                    await client.post(f"{PATH}/{active_id}/cancel")
+                ).status_code == 202
+            finally:
+                release_model.set()
+                await asyncio.wait_for(running, 5)
+            active_result = (await client.get(f"{PATH}/{active_id}/result")).json()
+            assert active_result["status"] == "canceled"
+            assert len(active_result["evidence"]) == 1
+            assert mcp.calls == 3
+            print("Отмена в процессе → canceled, сохранено частичное Evidence")
+
+            class UnavailableModel(DemoModel):
+                async def chat(self, messages, *, tools=None):
+                    raise LLMTransportError("Local model unavailable")
+
+            missing_mcp = RunWorker(
+                settings.model_copy(update={"mcp_url": None}), model=DemoModel()
+            )
+            unavailable_model = RunWorker(
+                settings, model=UnavailableModel(), open_mcp=connect
+            )
+            for unavailable_worker in (missing_mcp, unavailable_model):
+                failed_id = str(uuid4())
+                failed = {**body, "investigation_id": failed_id}
+                response = await client.post(
+                    PATH, json=failed, headers={"Idempotency-Key": failed_id}
+                )
+                assert response.status_code == 202
+                assert await unavailable_worker.run_once()
+                failed_result = (await client.get(f"{PATH}/{failed_id}/result")).json()
+                assert failed_result["status"] == "failed"
+                assert failed_result["report"] is None
+                assert failed_result["evidence"] == []
+            assert mcp.calls == 3
+            print(
+                "MCP не настроен или LLM недоступна → failed, без выдуманного Evidence"
+            )
             assert set(authorized) == {"start", "cancel", "readback"}
 
     asyncio.run(scenario())

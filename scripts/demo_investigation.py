@@ -13,12 +13,56 @@ from ai_agent.application.services.llm_probe import configured_model_is_listed
 from ai_agent.core.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
+DEMO_TESTS = {
+    "live": "test_live_model_collects_mcp_evidence_and_writes_rca",
+    "completed": "test_verified_demo_writes_completed_rca",
+    "live-code": "test_live_model_investigates_payment_code",
+}
+LIVE_MODES = {"live", "live-code"}
 
 
-def main(full: bool, live: bool) -> int:
-    if live:
+def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
+    env = {
+        **os.environ,
+        "AI_AGENT_TEST_POSTGRES_DSN": dsn,
+        "AI_AGENT_TEST_RETAINED_SCHEMA": retained_schema,
+        "AI_AGENT_RUN_LIVE_LLM": "1" if mode == "live" else "0",
+        "AI_AGENT_RUN_LIVE_CODE": "1" if mode == "live-code" else "0",
+    }
+    if mode in DEMO_TESTS:
+        test = DEMO_TESTS[mode]
+        args = [
+            "-s",
+            f"tests/integration/application/test_live_investigation.py::{test}",
+        ]
+    elif mode == "full":
+        args = []
+    else:
+        args = ["-s", "tests/integration/application/test_run_worker.py"]
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rs", *args],
+        cwd=ROOT,
+        env=env,
+        check=False,
+    ).returncode
+
+
+def main(mode: str, keep: bool) -> int:
+    if mode in LIVE_MODES or keep:
         try:
-            model_listed = asyncio.run(configured_model_is_listed(Settings()))
+            settings = Settings()
+            if keep and (
+                settings.checkpoint_dsn is None or settings.checkpoint_schema is None
+            ):
+                print(
+                    "Для --keep задайте AI_AGENT_CHECKPOINT_DSN "
+                    "и AI_AGENT_CHECKPOINT_SCHEMA.",
+                    file=sys.stderr,
+                )
+                return 1
+            model_listed = mode not in LIVE_MODES or asyncio.run(
+                configured_model_is_listed(settings)
+            )
         except httpx.HTTPError, ValueError, KeyError, TypeError:
             print(
                 "Не удалось проверить llama-server. Проверьте запуск модели "
@@ -31,6 +75,12 @@ def main(full: bool, live: bool) -> int:
                 "Модель из AI_AGENT_LLM_MODEL не найдена в /v1/models.", file=sys.stderr
             )
             return 1
+        if keep:
+            return run_tests(
+                mode,
+                settings.checkpoint_dsn.get_secret_value(),
+                settings.checkpoint_schema,
+            )
 
     if any(shutil.which(command) is None for command in ("initdb", "pg_ctl")):
         print("Нужен локальный PostgreSQL с initdb и pg_ctl в PATH.", file=sys.stderr)
@@ -68,28 +118,7 @@ def main(full: bool, live: bool) -> int:
             stdout=subprocess.DEVNULL,
         )
         try:
-            env = {
-                **os.environ,
-                "AI_AGENT_TEST_POSTGRES_DSN": (
-                    f"host={directory} dbname=postgres user=ai_demo"
-                ),
-                "AI_AGENT_RUN_LIVE_LLM": "1" if live else "0",
-            }
-            if live:
-                args = [
-                    "-s",
-                    "tests/integration/application/test_live_investigation.py",
-                ]
-            elif full:
-                args = []
-            else:
-                args = ["-s", "tests/integration/application/test_run_worker.py"]
-            return subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-rs", *args],
-                cwd=ROOT,
-                env=env,
-                check=False,
-            ).returncode
+            return run_tests(mode, f"host={directory} dbname=postgres user=ai_demo")
         finally:
             subprocess.run(
                 ["pg_ctl", "-D", data, "-m", "fast", "-w", "stop"],
@@ -101,7 +130,41 @@ def main(full: bool, live: bool) -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Локальный прогон AI-расследования")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--full", action="store_true", help="все тесты без живой модели")
-    mode.add_argument("--live", action="store_true", help="Qwen и локальный MCP")
+    mode.add_argument(
+        "--full",
+        dest="mode",
+        action="store_const",
+        const="full",
+        help="все тесты без живой модели",
+    )
+    mode.add_argument(
+        "--live",
+        dest="mode",
+        action="store_const",
+        const="live",
+        help="Qwen и локальный MCP",
+    )
+    mode.add_argument(
+        "--completed",
+        dest="mode",
+        action="store_const",
+        const="completed",
+        help="детерминированное расследование с известной причиной",
+    )
+    mode.add_argument(
+        "--live-code",
+        dest="mode",
+        action="store_const",
+        const="live-code",
+        help="расследование Qwen на синтетических логах, метриках и коде",
+    )
+    parser.set_defaults(mode="default")
+    parser.add_argument(
+        "--keep", action="store_true", help="сохранить расследование в настроенной базе"
+    )
     args = parser.parse_args()
-    raise SystemExit(main(args.full, args.live))
+    if args.keep and args.mode not in DEMO_TESTS:
+        parser.error(
+            "--keep используется только вместе с --live, --completed или --live-code"
+        )
+    raise SystemExit(main(args.mode, args.keep))

@@ -1,0 +1,8 @@
+groups:
+  - name: payment
+    rules:
+      - alert: PaymentHTTP500
+        expr: increase(payments_http_requests_total{status="500"}[4s]) > 0
+        for: 1s
+        annotations:
+          summary: POST /payments is returning HTTP 500

@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -48,7 +49,13 @@ def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
 
 
 def main(mode: str, keep: bool) -> int:
-    if mode in LIVE_MODES or keep:
+    return run_with_demo_database(
+        partial(run_tests, mode), live=mode in LIVE_MODES, keep=keep
+    )
+
+
+def run_with_demo_database(run, *, live: bool, keep: bool) -> int:
+    if live or keep:
         try:
             settings = Settings()
             if keep and (
@@ -60,9 +67,7 @@ def main(mode: str, keep: bool) -> int:
                     file=sys.stderr,
                 )
                 return 1
-            model_listed = mode not in LIVE_MODES or asyncio.run(
-                configured_model_is_listed(settings)
-            )
+            model_listed = not live or asyncio.run(configured_model_is_listed(settings))
         except httpx.HTTPError, ValueError, KeyError, TypeError:
             print(
                 "Не удалось проверить llama-server. Проверьте запуск модели "
@@ -76,8 +81,7 @@ def main(mode: str, keep: bool) -> int:
             )
             return 1
         if keep:
-            return run_tests(
-                mode,
+            return run(
                 settings.checkpoint_dsn.get_secret_value(),
                 settings.checkpoint_schema,
             )
@@ -118,7 +122,7 @@ def main(mode: str, keep: bool) -> int:
             stdout=subprocess.DEVNULL,
         )
         try:
-            return run_tests(mode, f"host={directory} dbname=postgres user=ai_demo")
+            return run(f"host={directory} dbname=postgres user=ai_demo", "")
         finally:
             subprocess.run(
                 ["pg_ctl", "-D", data, "-m", "fast", "-w", "stop"],

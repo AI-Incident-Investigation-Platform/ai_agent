@@ -1,7 +1,7 @@
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Literal, Protocol
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -28,6 +28,7 @@ class Scope:
     environment_id: UUID
     access: frozenset[Literal["docs", "incidents"]]
     incident_id: UUID | None = None
+    service_ids: tuple[UUID, ...] | None = None
 
 
 class Search(ContractModel):
@@ -64,6 +65,11 @@ def _points(snapshot: Snapshot, encoder: str) -> dict[str, dict]:
                 "end": end,
                 "text": doc.body[start:end],
             }
+            if doc.service_ids:
+                payload["service_ids"] = sorted(set(map(str, doc.service_ids)))
+            if doc.review_id and doc.investigation_id:
+                payload["review_id"] = str(doc.review_id)
+                payload["investigation_id"] = str(doc.investigation_id)
             key = str(uuid5(NAMESPACE_URL, json.dumps(payload, sort_keys=True)))
             points[key] = payload
     return points
@@ -80,7 +86,9 @@ class KnowledgeIndex:
     def __exit__(self, *_):
         self.client.close()
 
-    def sync(self, snapshot: Snapshot) -> dict[str, int]:
+    def sync(
+        self, snapshot: Snapshot, *, deadline: float | None = None
+    ) -> dict[str, int]:
         desired = _points(snapshot, self.encoder.name)
         versions = {str(d.id): d.version for d in snapshot.documents if d.approved}
         existing = set()
@@ -107,10 +115,10 @@ class KnowledgeIndex:
                 if offset is None:
                     break
         stale = existing - desired.keys()
-        if stale:
-            self.client.delete(_COLLECTION, points_selector=list(stale))
         new = desired.keys() - existing
         for key in sorted(new):
+            if deadline is not None and monotonic() >= deadline:
+                raise TimeoutError
             payload = desired[key]
             vector = self.encoder.embed(payload["text"])
             if not self.client.collection_exists(_COLLECTION):
@@ -125,6 +133,8 @@ class KnowledgeIndex:
                 _COLLECTION,
                 points=[models.PointStruct(id=key, vector=vector, payload=payload)],
             )
+        if stale:
+            self.client.delete(_COLLECTION, points_selector=list(stale))
         return {"indexed": len(new), "removed": len(stale), "total": len(desired)}
 
     def call(
@@ -141,6 +151,7 @@ class KnowledgeIndex:
         )
         if (
             scope.project_id != request.project_id
+            or scope.service_ids == ()
             or access not in scope.access
             or not safe_text(request.query)
             or not self.client.collection_exists(_COLLECTION)
@@ -158,6 +169,17 @@ class KnowledgeIndex:
             ],
             must_not=_matches(source_id=scope.incident_id) if scope.incident_id else [],
         )
+        if scope.service_ids is not None:
+            where.must.append(
+                models.FieldCondition(
+                    key="service_ids",
+                    match=models.MatchAny(any=list(map(str, scope.service_ids))),
+                )
+            )
+        else:
+            where.must.append(
+                models.IsEmptyCondition(is_empty=models.PayloadField(key="service_ids"))
+            )
         hits = self.client.query_points(
             _COLLECTION,
             query=self.encoder.embed(request.query, query=True),
@@ -178,7 +200,18 @@ class KnowledgeIndex:
                     source_type="docs_rag" if access == "docs" else "incident_memory",
                     source_id=p["source_id"],
                     url=p["url"],
-                    metadata={k: p[k] for k in ("path", "version", "start", "end")},
+                    metadata={
+                        k: p[k]
+                        for k in (
+                            "path",
+                            "version",
+                            "start",
+                            "end",
+                            "review_id",
+                            "investigation_id",
+                        )
+                        if k in p
+                    },
                 )
             )
         if result.items:

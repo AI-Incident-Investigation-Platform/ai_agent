@@ -25,6 +25,9 @@ def safe_text(text: str) -> bool:
 
 class Document(ContractModel):
     id: UUID
+    service_ids: list[UUID] = Field(default_factory=list)
+    review_id: UUID | None = None
+    investigation_id: UUID | None = None
     version: int = Field(gt=0, strict=True)
     kind: Literal["runbook", "architecture", "rca"]
     approved: StrictBool

@@ -1,0 +1,110 @@
+{
+  "project_id": "55555555-5555-4555-8555-555555555555",
+  "environment_id": "66666666-6666-4666-8666-666666666666",
+  "documents": [
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/payment-pool.md",
+      "body": "payment-service • PostgreSQL pool. При HTTP 500 и ожидании свободного соединения сопоставьте db_pool_timeouts с db_pool_checked_out и лимитом пула. Проверьте длительные транзакции."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000002",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/checkout-startup.md",
+      "body": "checkout • Ошибки запуска после deploy. При HTTP 503 проверьте логи старта, обязательные переменные окружения и версию конфигурации БД в релизе."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000003",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/checkout-latency.md",
+      "body": "checkout • Каскадная задержка. Сравните http_p95_latency по upstream, таймауты запросов и доступность воркеров. Найдите первый медленный span."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000004",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/catalog-oom.md",
+      "body": "catalog • OOMKilled. При перезапусках контейнера сверяйте exit code 137, лимит памяти, RSS перед рестартом и причину завершения пода."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000005",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/notifications-lag.md",
+      "body": "notifications • RabbitMQ consumer lag. Для задержанных уведомлений проверьте unacked messages, ошибки подтверждения доставки и число активных консьюмеров."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000006",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/cache-outage.md",
+      "body": "DragonflyDB • Кэш недоступен. Проверьте таймауты подключения, состояние зависимости и переход на чтение из основной БД. Сопоставьте ошибки кэша с логами клиента."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000007",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/payment-units.md",
+      "body": "payment-service • Единицы времени. Когда pool timeout возникает даже при свободных соединениях, проверьте преобразование миллисекунд в секунды для acquire_timeout_ms и фактическую задержку."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000008",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/payment-gateway.md",
+      "body": "payment-service • Внешний эквайринг. При отклонении карты проверьте decline_code, ответ платёжного шлюза и идентификатор попытки авторизации."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000009",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/catalog-probe.md",
+      "body": "catalog • Readiness probe. Для работающего пода без трафика проверьте путь /ready, статус HTTP и список endpoints сервиса в Kubernetes."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000010",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/cache-eviction.md",
+      "body": "DragonflyDB • Evictions. При падении cache hit rate сравните evicted_keys, TTL и maxmemory. Убедитесь, что ключи не вытесняются раньше срока."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000011",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/webhook.md",
+      "body": "notifications • Входящие webhooks. При HTTP 401 проверьте подпись X-Signature, допустимое расхождение времени и каноническое представление тела запроса."
+    },
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000012",
+      "version": 1,
+      "kind": "runbook",
+      "approved": true,
+      "path": "runbooks/db-locks.md",
+      "body": "PostgreSQL • Блокировки. При deadlock detected или SQLSTATE 40P01 выясните порядок захвата блокировок и какие транзакции ждут друг друга. Сравните с графом ожиданий."
+    },
+    {
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-000000000001",
+      "kind": "rca",
+      "approved": true,
+      "path": "incidents/payment.md",
+      "version": 1,
+      "body": "В прошлом тестовом инциденте payment-service возвращал HTTP 500. Длинные транзакции заняли пул соединений PostgreSQL. Для нового случая нужны собственные метрики."
+    }
+  ]
+}

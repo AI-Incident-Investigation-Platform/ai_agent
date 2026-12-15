@@ -21,6 +21,11 @@ dependencies = [
     "pyjwt[crypto]>=2.15.1",
 ]
 
+[project.optional-dependencies]
+rag = [
+    "qdrant-client>=1.15,<2",
+]
+
 [dependency-groups]
 dev = ["jsonschema", "pytest", "rfc3339-validator", "ruff"]
 

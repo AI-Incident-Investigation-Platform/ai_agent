@@ -17,6 +17,7 @@ from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
 from ai_agent.llm.types import ChatCompletion
 from ai_agent.mcp.client import ToolResult
 from ai_agent.mcp.safe_tools import SCHEMAS, SafeToolExecutor
+from ai_agent.rag.context import load_knowledge
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT / "docs/contracts"
@@ -148,7 +149,9 @@ def score_result(result: AIResultCallback, expected: set[str]) -> list[str]:
     return findings
 
 
-async def evaluate_case(case, request_example, validator, live_model):
+async def evaluate_case(
+    case, request_example, validator, live_model, rag_settings=None
+):
     request = StartAIRequest.model_validate(
         {
             **request_example,
@@ -160,8 +163,11 @@ async def evaluate_case(case, request_example, validator, live_model):
     mcp = FixtureTelemetry(case)
     model = live_model if live_model is not None else FixtureModel(case)
     started = perf_counter()
+    knowledge = (
+        await load_knowledge(rag_settings, state["context"]) if rag_settings else []
+    )
     graph = build_graph(
-        ModelDecisions(model, TOOLS, mode="json_schema"),
+        ModelDecisions(model, TOOLS, mode="json_schema", knowledge=knowledge),
         SafeToolExecutor(state["context"], mcp),
         TOOLS,
     )
@@ -169,6 +175,8 @@ async def evaluate_case(case, request_example, validator, live_model):
     result = await finalize_investigation(final, model, structured=True)
     elapsed = perf_counter() - started
     failures = score_result(result, {case["source"]} if case["source"] else set())
+    if rag_settings and not knowledge:
+        failures.append("No RAG context retrieved for this fixture")
     failures.extend(
         f"Result schema: {error.json_path}: {error.message}"
         for error in validator.iter_errors(result.model_dump(mode="json"))
@@ -192,6 +200,7 @@ async def evaluate_case(case, request_example, validator, live_model):
         "status": result.status,
         "terminal_reason": final["terminal_reason"],
         "mcp_calls": mcp.calls,
+        "knowledge_sources": [item["path"] for item in knowledge],
         "evidence_sources": [item.source.source_id for item in result.evidence],
         "steps": final["step"],
         "elapsed_seconds": round(elapsed, 3),
@@ -199,7 +208,9 @@ async def evaluate_case(case, request_example, validator, live_model):
     }
 
 
-async def evaluate(live: bool, repetitions: int, selected: str | None) -> dict:
+async def evaluate(
+    live: bool, repetitions: int, selected: str | None, rag: bool = False
+) -> dict:
     cases = json.loads((ROOT / "tests/fixtures/investigation_cases.json").read_text())
     if selected is not None:
         cases = [case for case in cases if case["id"] == selected]
@@ -211,15 +222,17 @@ async def evaluate(live: bool, repetitions: int, selected: str | None) -> dict:
     )
     validator = Draft202012Validator(schema, format_checker=FormatChecker())
     settings = Settings() if live else None
+    rag_settings = Settings(rag_enabled=True) if rag else None
     model = LlamaCppProvider(settings) if settings is not None else None
     results = []
     for repetition in range(1, repetitions + 1):
         for case in cases:
-            result = await evaluate_case(case, example, validator, model)
+            result = await evaluate_case(case, example, validator, model, rag_settings)
             results.append({"repetition": repetition, **result})
     return {
         "mode": "local_llm_with_fixture_telemetry" if live else "deterministic",
         "model": settings.llm_model if settings is not None else None,
+        "rag_model": rag_settings.rag_model if rag_settings else None,
         "repetitions": repetitions,
         "passed": sum(not result["failures"] for result in results),
         "total": len(results),
@@ -230,13 +243,14 @@ async def evaluate(live: bool, repetitions: int, selected: str | None) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--rag", action="store_true")
     parser.add_argument("--case")
     parser.add_argument("--repetitions", type=int, default=1)
     args = parser.parse_args()
     if args.repetitions < 1:
         parser.error("--repetitions must be positive")
     try:
-        report = asyncio.run(evaluate(args.live, args.repetitions, args.case))
+        report = asyncio.run(evaluate(args.live, args.repetitions, args.case, args.rag))
     except ValueError as exc:
         parser.error(str(exc))
     print(json.dumps(report, ensure_ascii=False, indent=2))

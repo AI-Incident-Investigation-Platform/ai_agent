@@ -1,4 +1,6 @@
+from pathlib import Path
 from typing import Literal
+from uuid import UUID
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +22,17 @@ class Settings(BaseSettings):
     mcp_connect_timeout_seconds: float = Field(default=10, gt=0, le=60)
     mcp_call_timeout_seconds: float = Field(default=30, gt=0, le=300)
     mcp_max_result_bytes: int = Field(default=262144, ge=1024, le=1048576)
+
+    rag_enabled: bool = False
+    rag_path: Path | None = None
+    rag_project_id: UUID | None = None
+    rag_environment_id: UUID | None = None
+    rag_access: frozenset[Literal["docs", "incidents"]] = frozenset()
+    rag_model: Literal["bge-m3", "qwen3-embedding"] = "bge-m3"
+    rag_port: int = Field(default=18082, ge=1, le=65535)
+    rag_min_score: float = Field(default=0.6, ge=0, le=1)
+    rag_rerank: bool = False
+    rag_rerank_port: int = Field(default=18083, ge=1, le=65535)
 
     auth_url: AnyHttpUrl | None = None
     auth_client_secret: SecretStr | None = None

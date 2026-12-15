@@ -1,0 +1,86 @@
+{
+  "runbooks/payment-pool.md": [
+    "Не хватает соединений для оплаты",
+    "payment-service db_pool_timeouts",
+    "Pool acquisition hangs under payment load",
+    "500 при ожидании базы в платежах",
+    "How many connections are checked out?"
+  ],
+  "runbooks/checkout-startup.md": [
+    "checkout не поднялся после обновления",
+    "missing database configuration on startup",
+    "checkout HTTP 503 after deploy",
+    "Какие переменные забыли в релизе оформления заказа?",
+    "configuration error during checkout boot"
+  ],
+  "runbooks/checkout-latency.md": [
+    "upstream timeout in checkout",
+    "Почему заказ долго оформляется?",
+    "http_p95_latency",
+    "Как найти самый медленный вызов в цепочке?",
+    "p95 spikes while dependencies are slow"
+  ],
+  "runbooks/catalog-oom.md": [
+    "catalog OOMKilled",
+    "контейнер каталога убит по памяти",
+    "exit code 137 after memory spike",
+    "Catalog pod restarting in a loop",
+    "Как проверить превышение лимита RSS каталога?"
+  ],
+  "runbooks/notifications-lag.md": [
+    "notifications unacked messages",
+    "Уведомления о заказах приходят с задержкой",
+    "consumer acknowledgement timeout",
+    "RabbitMQ backlog",
+    "Очередь сообщений растёт, подтверждения не приходят"
+  ],
+  "runbooks/cache-outage.md": [
+    "DragonflyDB outage",
+    "Не подключается к кэшу",
+    "cache connection refused",
+    "Почему чтение из кеша переключилось на БД?",
+    "intermittent failure of cached requests"
+  ],
+  "runbooks/payment-units.md": [
+    "acquire_timeout_ms",
+    "Слишком маленький таймаут, пул почти пуст",
+    "conversion of milliseconds to seconds",
+    "ошибка размерности времени платежей",
+    "payment acquire deadline while connections are idle"
+  ],
+  "runbooks/payment-gateway.md": [
+    "Почему банк отклонил карту?",
+    "payment gateway authorization rejected",
+    "decline_code",
+    "Эквайринг вернул отказ",
+    "card declined at checkout"
+  ],
+  "runbooks/catalog-probe.md": [
+    "catalog readiness failure",
+    "поды работают, но трафик не идёт",
+    "/ready returns 404",
+    "Kubernetes endpoints empty",
+    "проверка готовности каталога"
+  ],
+  "runbooks/cache-eviction.md": [
+    "evicted_keys",
+    "падает доля попаданий в кеш",
+    "cache hit ratio drop",
+    "ключи исчезают до истечения TTL",
+    "maxmemory eviction policy"
+  ],
+  "runbooks/webhook.md": [
+    "X-Signature",
+    "почему вебхук отклоняет подпись",
+    "401 incoming webhook",
+    "clock skew during signature verification",
+    "как проверить тело подписанного запроса"
+  ],
+  "runbooks/db-locks.md": [
+    "SQLSTATE 40P01",
+    "Взаимная блокировка транзакций",
+    "deadlock detected",
+    "какие запросы ждут друг друга",
+    "postgres lock ordering"
+  ]
+}

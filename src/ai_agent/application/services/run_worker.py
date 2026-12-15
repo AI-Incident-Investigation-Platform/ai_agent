@@ -23,6 +23,7 @@ from ai_agent.persistence.checkpoints import (
 )
 from ai_agent.persistence.outbox import claim_callback, record_outcome
 from ai_agent.persistence.runs import RunRegistry
+from ai_agent.rag.context import load_knowledge
 
 logger = logging.getLogger(__name__)
 
@@ -133,9 +134,13 @@ class RunWorker:
                         for name, schema in SCHEMAS.items()
                         if name in tools
                     }
+                    knowledge = await load_knowledge(self.settings, state["context"])
                     graph = build_graph(
                         ModelDecisions(
-                            self.model, schemas, mode=self.settings.llm_action_mode
+                            self.model,
+                            schemas,
+                            mode=self.settings.llm_action_mode,
+                            knowledge=knowledge,
                         ),
                         SafeToolExecutor(state["context"], mcp),
                         schemas,

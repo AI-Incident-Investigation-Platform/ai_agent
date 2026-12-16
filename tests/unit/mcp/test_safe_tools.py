@@ -285,7 +285,9 @@ def test_deployed_source_is_bound_to_scope_and_revision():
         ref="a" * 40,
         path="store/orders.py",
     )
-    args = source.model_dump(mode="json", exclude={"service_id", "environment_id"})
+    args = source.model_dump(
+        mode="json", include={"project_id", "repository", "ref", "path"}
+    )
     transport = FakeTransport()
     for binding in (
         None,

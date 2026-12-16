@@ -25,6 +25,7 @@ from ai_agent.agent.evidence import (
     update_hypotheses,
 )
 from ai_agent.agent.execution import ExecutionControl, RunStopped
+from ai_agent.agent.replanning import retain_rejections, review_step
 from ai_agent.agent.state import InvestigationState, LLMProbeState
 from ai_agent.core.logging import timed_event
 from ai_agent.domain.models import ExecutionBudget, InvestigationContext
@@ -79,6 +80,7 @@ def build_graph(
             "step": state.get("step", 0),
             "tool_calls_count": state.get("tool_calls_count", 0),
             "action_history": state.get("action_history", []),
+            "hypothesis_history": state.get("hypothesis_history", []),
             "observations": state.get("observations", []),
             "evidence": state.get("evidence", []),
             "hypotheses": state.get("hypotheses", []),
@@ -144,6 +146,13 @@ def build_graph(
                     state["evidence"],
                     updated_at=datetime.now(UTC),
                     verify_hypothesis=verify_hypothesis,
+                )
+                retain_rejections(
+                    state["context"],
+                    state.get("hypothesis_history", []),
+                    state["evidence"],
+                    hypotheses,
+                    relations,
                 )
             except ValidationError, ValueError, TypeError:
                 return {
@@ -289,7 +298,11 @@ def build_graph(
             evidence = state["evidence"]
         return {
             "tool_calls_count": count,
-            "pending_action": {**action, "observation": observation},
+            "pending_action": {
+                **action,
+                "observation": observation,
+                "prior_evidence": len(state["evidence"]),
+            },
             "evidence": evidence,
         }
 
@@ -330,7 +343,12 @@ def build_graph(
     ) -> dict[str, object]:
         action = state["pending_action"]
         observation = action["observation"]
+        added = state["evidence"][
+            action.get("prior_evidence", len(state["evidence"])) :
+        ]
+        review = review_step(state["step"], action, added)
         return {
+            "hypothesis_history": [*state.get("hypothesis_history", []), review],
             "observations": [*state["observations"], observation],
             "pending_action": None,
             "validated_action": None,

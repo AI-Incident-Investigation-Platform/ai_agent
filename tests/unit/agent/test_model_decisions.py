@@ -57,7 +57,8 @@ def test_schema_mode_binds_scope_and_rejects_model_scope_overrides(extra_args):
     }
 
 
-def test_schema_mode_requests_a_finish_when_model_repeats_a_normalized_action():
+@pytest.mark.parametrize("change_query", [True, False])
+def test_schema_mode_offers_one_replan_after_duplicate(change_query):
     state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
     repeat = json.dumps(
         {
@@ -71,12 +72,12 @@ def test_schema_mode_requests_a_finish_when_model_repeats_a_normalized_action():
     class Model:
         async def chat(self, messages, *, response_schema=None):
             schemas.append(response_schema)
-            if "oneOf" in response_schema:
-                return ChatCompletion(repeat)
-            assert response_schema["properties"]["kind"]["const"] == "finish"
-            return ChatCompletion(
-                '{"kind":"finish","reason":"Already checked the logs"}'
-            )
+            if len(schemas) == 3:
+                data = json.loads(messages[-1].content)
+                assert data["duplicate_action"]["name"] == "search_logs"
+                if change_query:
+                    return ChatCompletion(repeat.replace("500", "timeout"))
+            return ChatCompletion(repeat)
 
     async def scenario():
         decisions = ModelDecisions(
@@ -88,5 +89,9 @@ def test_schema_mode_requests_a_finish_when_model_repeats_a_normalized_action():
         ]
         return await decisions.decide(state)
 
-    assert asyncio.run(scenario()).kind == "finish"
+    decision = asyncio.run(scenario())
+    if change_query:
+        assert decision.arguments["query"] == "timeout"
+    else:
+        assert decision.kind == "finish"
     assert len(schemas) == 3

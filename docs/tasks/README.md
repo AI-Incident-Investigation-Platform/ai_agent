@@ -66,6 +66,22 @@ Frontend ─ REST/WS ─ Main Backend (владелец Incident, Auth, Review)
 | [AI-18](./AI-18_RELEASE_HARDENING.md) | Финальная проверка | G01, G02, AI-15 | Воспроизводимый MVP demo, checks, readme | P1 |
 | [G03](./G03_FINAL_ACCEPTANCE_GATE.md) | Приёмка MVP | AI-18 | Sign-off: no fabricated evidence, correct delivery, docs | Gate |
 
+### Дальнейшая разработка
+
+Сначала проверяем причины и пересмотр гипотез, затем расширяем поиск и тестовые сценарии.
+AI-23 можно готовить параллельно. AI-24 идёт отдельно от базового RAG.
+Для AI-25 нужен совместный прогон с командой бэкенда.
+
+| Задача | Цель | Зависимости | Приоритет |
+|---|---|---|---|
+| [AI-19](./AI-19_UNIVERSAL_HYPOTHESIS_VERIFICATION.md) | Проверка гипотез | AI-07, AI-08 | P0 |
+| [AI-20](./AI-20_ADAPTIVE_INVESTIGATION_AND_REPLANNING.md) | Пересмотр гипотез | AI-19 | P0 |
+| [AI-21](./AI-21_AGENT_DRIVEN_RAG_RETRIEVAL.md) | Поиск знаний по ходу расследования | AI-16, RAG через MCP, AI-20 | P1 |
+| [AI-22](./AI-22_EXTENDED_INVESTIGATION_SCENARIOS.md) | Новые сценарии расследований | AI-15, AI-19–21 | P1 |
+| [AI-23](./AI-23_AI_DOCKER_COMPOSE_AND_DEPLOYMENT.md) | Запуск AI через Docker Compose | AI-11, AI-12, AI-16 | P1 |
+| [AI-24](./AI-24_USER_DEFINED_INVESTIGATION_SKILLS.md) | Пользовательские шаблоны расследований | AI-21, согласование с командой | P2 |
+| [AI-25](./AI-25_END_TO_END_INTEGRATION.md) | Сквозная интеграция с бэкендом | AI-13, AI-18, AI-23, команда бэкенда | P0 |
+
 **Первый маршрут MVP:** **AI-01 → AI-02 + AI-03 → AI-04 + AI-05 → AI-06 → AI-07 → AI-08 + AI-09 → G01 → AI-10 → AI-11 → AI-12 → AI-13 → G02 → AI-15 → AI-18 → G03.** `AI-14` развивается рядом с соответствующими этапами. `AI-16/17` — отдельная ветка улучшений, не условие G03.
 
 Подробная зависимость и допускаемая параллельность: [EXECUTION_SCHEME.md](./EXECUTION_SCHEME.md).

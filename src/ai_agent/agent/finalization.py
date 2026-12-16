@@ -258,7 +258,7 @@ def _supported_root_cause(
     if (
         opposing
         or not supporting
-        or not supporting.issubset(set(hypothesis.evidence_ids))
+        or supporting != set(hypothesis.evidence_ids)
         or any(by_id[item].confidence_note for item in supporting)
     ):
         return None
@@ -352,6 +352,33 @@ async def finalize_investigation(
             {service for item in root_evidence for service in item.service_ids},
             key=str,
         )
+        remediation = (
+            [_clean(item) for item in proposal.remediation] if proposal else []
+        )
+        prevention = [_clean(item) for item in proposal.prevention] if proposal else []
+        chain = []
+        limitations = ["Причина не установлена"]
+        if root:
+            limitations = ["Причинно-следственная цепочка не подтверждена"]
+            by_id = {item.id: item for item in root_evidence}
+            if root.id == uuid5(context.investigation_id, "pool_leak"):
+                location = by_id[root.evidence_ids[0]].title
+                chain = [by_id[ref].summary for ref in root.evidence_ids]
+                remediation = [
+                    f"В {location} обеспечьте возврат соединения в пул через "
+                    "release в finally, включая ранний возврат и исключения."
+                ]
+                prevention = [
+                    "Повторите запрос с тем же ключом и проверьте, что число "
+                    "занятых соединений возвращается к исходному значению."
+                ]
+                limitations = ["Исправление требует проверки на повторном запросе."]
+            elif root.id in {
+                uuid5(context.investigation_id, "db_pool_timeouts"),
+                uuid5(context.investigation_id, "pod_restarts"),
+            }:
+                chain = [by_id[ref].summary for ref in root.evidence_ids]
+                limitations = ["Подтверждена только непосредственная причина сбоя."]
         report = RCAReport(
             id=uuid5(NAMESPACE_URL, f"{context.investigation_id}:report"),
             incident_id=context.incident_id,
@@ -365,22 +392,14 @@ async def finalize_investigation(
             symptoms=[_clean(item.summary) for item in selected],
             root_cause=_clean(root.title, 200) if root else None,
             root_cause_service_ids=root_services,
-            causal_chain=[],
+            causal_chain=chain,
             hypothesis_ids=[item.id for item in hypotheses],
             evidence_ids=[item.id for item in evidence],
             timeline_entry_ids=[item.id for item in timeline],
             confidence="low" if not root else root.confidence,
-            remediation=[_clean(item) for item in proposal.remediation]
-            if proposal
-            else [],
-            prevention=[_clean(item) for item in proposal.prevention]
-            if proposal
-            else [],
-            limitations=[
-                "Причинно-следственная цепочка не подтверждена"
-                if root
-                else "Причина не установлена"
-            ]
+            remediation=remediation,
+            prevention=prevention,
+            limitations=limitations
             + (
                 ["Часть Evidence исключена при проверке или ограничении размера"]
                 if len(evidence) < len(state.get("evidence", []))

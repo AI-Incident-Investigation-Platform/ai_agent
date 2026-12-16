@@ -6,8 +6,9 @@ from typing import Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
+from ai_agent.core.config import DeployedSource
 from ai_agent.domain.models import InvestigationContext
 from ai_agent.mcp.client import MCPClientError, ToolResult
 
@@ -111,15 +112,39 @@ def _valid_url(url: object) -> bool:
     )
 
 
+def source_schema(source: DeployedSource) -> type[BaseModel]:
+    return create_model(
+        "DeployedFile",
+        __base__=_Args,
+        project_id=(str, ...),
+        repository=(Literal[source.repository], ...),
+        ref=(Literal[source.ref], ...),
+        path=(Literal[source.path], ...),
+    )
+
+
 class SafeToolExecutor:
-    def __init__(self, context: InvestigationContext, transport: ToolTransport):
+    def __init__(
+        self,
+        context: InvestigationContext,
+        transport: ToolTransport,
+        source: DeployedSource | None = None,
+    ):
         self._context = context
         self._transport = transport
+        self.schemas = dict(SCHEMAS)
+        if (
+            source
+            and source.project_id == context.project_id
+            and source.environment_id == context.environment_id
+            and context.service_ids == [source.service_id]
+        ):
+            self.schemas["github_get_file"] = source_schema(source)
 
     async def execute(
         self, name: str, arguments: dict[str, object]
     ) -> dict[str, object]:
-        schema = SCHEMAS.get(name)
+        schema = self.schemas.get(name)
         if schema is None:
             raise ToolRejected("Tool is not in the approved diagnostic vertical")
         try:
@@ -197,7 +222,22 @@ class SafeToolExecutor:
             refs.append(link)
         items = []
         item_bytes = 0
+        truncated = result.truncated
         for item in result.items[:100]:
+            if (
+                name == "query_prometheus"
+                and isinstance(item.get("points"), list)
+                and len(item["points"]) > 100
+            ):
+                truncated = True
+            if name == "github_get_file":
+                content = item.get("content_excerpt")
+                if (
+                    not isinstance(content, str)
+                    or len(content) > 500
+                    or _safe_value(item) != item
+                ):
+                    raise ToolRejected("Incomplete or sensitive source")
             cleaned = _safe_value(item)
             size = len(json.dumps(cleaned, ensure_ascii=False).encode("utf-8"))
             if item_bytes + size > 65536:
@@ -209,7 +249,7 @@ class SafeToolExecutor:
             "summary": _clean(result.summary),
             "source_refs": refs,
             "items": items,
-            "truncated": result.truncated or len(items) < len(result.items),
+            "truncated": truncated or len(items) < len(result.items),
             "error": (
                 {
                     "code": _clean(result.error.code, 80),

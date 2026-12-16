@@ -1,12 +1,6 @@
 import json
-from datetime import UTC, datetime
 from typing import Literal
-from uuid import uuid5
 
-from pydantic import BaseModel, ConfigDict
-
-from ai_agent.agent.evidence import collect_evidence
-from ai_agent.domain.models import Evidence, Hypothesis
 from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
 from ai_agent.llm.types import ChatCompletion, ChatMessage
 from ai_agent.mcp.safe_tools import QueryPrometheusArgs
@@ -40,9 +34,7 @@ METRICS = {
         "Занятые соединения PostgreSQL: 4 → 20 из 20",
     ),
 }
-ROOT_CAUSE = (
-    f"Утечка соединений PostgreSQL при обработке идемпотентного повтора в {LOCATION}"
-)
+ROOT_CAUSE = f"Утечка соединения PostgreSQL при раннем возврате в {LOCATION}"
 REMEDIATION = (
     f"Начать с {LOCATION}: обернуть работу с соединением в "
     "`async with pool.acquire()` или освобождать соединение через `finally`, "
@@ -52,15 +44,6 @@ PREVENTION = (
     "Добавить тест повторных POST /payments с тем же ключом. Проверить возврат "
     "соединений в пул и успешность следующего запроса."
 )
-
-
-class DemoCodeArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    project_id: str
-    repository: Literal[REPO]
-    path: Literal[FILE]
-    ref: Literal[REVISION]
 
 
 class DemoMetricsArgs(QueryPrometheusArgs):
@@ -73,7 +56,7 @@ def payment_log():
         "timestamp": DEMO_TIME,
         "service_name": "payment-service",
         "level": "error",
-        "message": LOG_MESSAGE,
+        "message": f"{LOG_MESSAGE} [unreleased at {LOCATION} ref={REVISION}]",
         "stack": LOG_STACK,
         "repository": REPO,
         "ref": REVISION,
@@ -85,7 +68,8 @@ def code_record():
         "repository": REPO,
         "path": FILE,
         "ref": REVISION,
-        "content_excerpt": CODE,
+        "content_excerpt": "\n" * 37
+        + "\n".join(line[3:] for line in CODE.splitlines()),
         "truncated": False,
     }
 
@@ -95,93 +79,6 @@ def metric_points(query_id):
         {"at": at, "value": value}
         for at, value in zip((BASELINE, DEMO_TIME), METRICS[query_id][1], strict=True)
     ]
-
-
-def collect_demo_evidence(context, action, result, existing, *, collected_at):
-    name = action["name"]
-    collected = collect_evidence(
-        context, action, result, existing, collected_at=collected_at
-    )
-    if result.get("status") != "ok" or result.get("truncated"):
-        return collected
-    if name == "github_get_file":
-        args = DemoCodeArgs.model_validate(action["arguments"])
-        refs = result.get("source_refs", [])
-        if (
-            args.project_id != str(context.project_id)
-            or result.get("items") != [code_record()]
-            or len(refs) != 1
-            or refs[0].get("source_type") != "github"
-            or refs[0].get("source_id") != CODE_ID
-            or refs[0].get("url") != CODE_URL
-        ):
-            return collected
-        evidence_id = uuid5(context.investigation_id, CODE_ID)
-        if any(item["id"] == str(evidence_id) for item in existing):
-            return collected
-        return [
-            *collected,
-            Evidence(
-                id=evidence_id,
-                investigation_id=context.investigation_id,
-                source=refs[0],
-                title=LOCATION,
-                summary=f"{LOCATION}: ранний возврат обходит pool.release(conn)",
-                excerpt=CODE,
-                service_ids=context.service_ids,
-                hypothesis_ids=[],
-                collected_at=collected_at,
-            ).model_dump(mode="json"),
-        ]
-    for item in collected[len(existing) :]:
-        if name == "search_logs" and result["items"] == [payment_log()]:
-            item["summary"] = LOG_MESSAGE
-            item["excerpt"] = f"{LOG_STACK}\nDeployed ref: {REVISION}"
-        if name == "query_prometheus":
-            query_id = action["arguments"]["query_id"]
-            if query_id in METRICS and result["items"][0]["points"] == metric_points(
-                query_id
-            ):
-                item["summary"] = METRICS[query_id][2]
-    return collected
-
-
-def verify_demo_cause(context, evidence):
-    expected = {
-        ("loki", LOG_ID): LOG_MESSAGE,
-        ("github", CODE_ID): f"{LOCATION}: ранний возврат обходит pool.release(conn)",
-        **{
-            ("prometheus", source_id): summary
-            for source_id, _, summary in METRICS.values()
-        },
-    }
-    found = {
-        (item.source.source_type, item.source.source_id): item.id
-        for item in evidence
-        if item.service_ids == context.service_ids
-        and item.confidence_note is None
-        and item.summary
-        == expected.get((item.source.source_type, item.source.source_id))
-    }
-    if expected.keys() != found.keys():
-        return None
-    print("Сверены HTTP 5xx, пул, стек ошибки и код развёрнутого коммита", flush=True)
-    return Hypothesis(
-        id=uuid5(context.investigation_id, ROOT_CAUSE),
-        investigation_id=context.investigation_id,
-        title=ROOT_CAUSE,
-        explanation=(
-            f"`POST /payments` возвращает до 18 ошибок HTTP 500 в секунду. "
-            f"В `{LOCATION}` ранний `return` для повторного платежа "
-            "обходит `pool.release(conn)`. Соединения остаются занятыми, "
-            f"пул заполняется до 20/20 и новые запросы ждут соединение "
-            f"до таймаута в `{FILE}:39`."
-        ),
-        status="supported",
-        confidence="medium",
-        evidence_ids=list(found.values()),
-        updated_at=datetime.now(UTC),
-    )
 
 
 class CompletedDemoModel:

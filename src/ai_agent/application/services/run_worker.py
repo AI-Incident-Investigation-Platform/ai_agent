@@ -7,6 +7,7 @@ from ai_agent.agent.evidence import HypothesisVerifier
 from ai_agent.agent.finalization import finalize_investigation
 from ai_agent.agent.graph import build_graph
 from ai_agent.agent.model_decisions import ModelDecisions
+from ai_agent.agent.verification import verify_cause
 from ai_agent.application.contracts import StartAIRequest
 from ai_agent.application.delivery import Delivery
 from ai_agent.application.mappers import to_graph_state
@@ -16,7 +17,7 @@ from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
 from ai_agent.llm.types import ChatProvider
 from ai_agent.mcp.client import connect_mcp
 from ai_agent.mcp.retrieval import retrieve_hints
-from ai_agent.mcp.safe_tools import SCHEMAS, SafeToolExecutor
+from ai_agent.mcp.safe_tools import SafeToolExecutor
 from ai_agent.persistence.checkpoints import (
     CheckpointStorageError,
     connect_checkpointer,
@@ -44,7 +45,7 @@ class RunWorker:
         self.deliver = deliver
         self.model = model or LlamaCppProvider(settings)
         self.open_mcp = open_mcp
-        self.verify_hypothesis = verify_hypothesis
+        self.verify_hypothesis = verify_hypothesis or verify_cause
 
     async def run_once(self) -> bool:
         async with self.registry.worker_session() as conn:
@@ -130,9 +131,12 @@ class RunWorker:
             ):
                 async with self.open_mcp(self.settings) as mcp:
                     tools = {item.name for item in await mcp.discover()}
+                    executor = SafeToolExecutor(
+                        state["context"], mcp, self.settings.deployed_source
+                    )
                     schemas = {
                         name: schema
-                        for name, schema in SCHEMAS.items()
+                        for name, schema in executor.schemas.items()
                         if name in tools
                     }
                     if self.settings.rag_source == "mcp":
@@ -154,7 +158,7 @@ class RunWorker:
                             mode=self.settings.llm_action_mode,
                             knowledge=knowledge,
                         ),
-                        SafeToolExecutor(state["context"], mcp),
+                        executor,
                         schemas,
                         checkpointer=saver,
                         is_cancel_requested=lambda _: cancel_requested,

@@ -271,3 +271,61 @@ def test_source_for_another_allowed_service_is_not_attributed_to_requested_servi
         SafeToolExecutor(scope, FakeTransport(payload)).execute("search_logs", args)
     )
     assert result["source_refs"] == []
+
+
+def test_deployed_source_is_bound_to_scope_and_revision():
+    from ai_agent.core.config import DeployedSource
+
+    scope = context()
+    source = DeployedSource(
+        project_id=scope.project_id,
+        environment_id=scope.environment_id,
+        service_id=scope.service_ids[0],
+        repository="shop/orders",
+        ref="a" * 40,
+        path="store/orders.py",
+    )
+    args = source.model_dump(mode="json", exclude={"service_id", "environment_id"})
+    transport = FakeTransport()
+    for binding in (
+        None,
+        source.model_copy(update={"project_id": UUID(int=1)}),
+        source.model_copy(update={"service_id": UUID(int=2)}),
+        source.model_copy(update={"environment_id": UUID(int=3)}),
+    ):
+        executor = SafeToolExecutor(scope, transport, binding)
+        with pytest.raises(ToolRejected):
+            asyncio.run(executor.execute("github_get_file", args))
+    executor = SafeToolExecutor(scope, transport, source)
+    for change in (
+        {"ref": "main"},
+        {"path": "../config.py"},
+        {"repository": "shop/other"},
+    ):
+        with pytest.raises(ToolRejected):
+            asyncio.run(executor.execute("github_get_file", args | change))
+    assert not transport.calls
+    asyncio.run(executor.execute("github_get_file", args))
+    assert transport.calls == [("github_get_file", args)]
+
+
+def test_locally_shortened_metric_series_is_marked_truncated():
+    scope = context()
+    payload = ToolResult(
+        status="ok",
+        summary="series",
+        source_refs=[],
+        items=[{"points": [{"value": i} for i in range(101)]}],
+        truncated=False,
+    )
+    args = {
+        **base_args(),
+        "service_ids": [str(scope.service_ids[0])],
+        **scope.window.model_dump(mode="json", by_alias=True),
+        "query_id": "db_pool_timeouts",
+        "step_seconds": 10,
+        "max_series": 1,
+    }
+    result, _ = run("query_prometheus", args, payload)
+    assert result["truncated"]
+    assert len(result["items"][0]["points"]) == 100

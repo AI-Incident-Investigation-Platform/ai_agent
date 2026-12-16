@@ -1,12 +1,15 @@
 import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from itertools import pairwise
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ai_agent.agent.code_evidence import code_evidence
+from ai_agent.agent.verification import diagnostic_fact
 from ai_agent.domain.models import (
     Evidence,
     Hypothesis,
@@ -16,6 +19,7 @@ from ai_agent.domain.models import (
 )
 
 _SOURCE_TYPES = {
+    "github_get_file": {"github"},
     "search_logs": {"elasticsearch", "loki"},
     "query_prometheus": {"prometheus"},
     "get_trace": {"tempo"},
@@ -172,6 +176,19 @@ def collect_evidence(
             "investigation_id"
         ) != str(context.investigation_id):
             return evidence
+    elif name == "github_get_file":
+        if len(result["source_refs"]) != 1:
+            return evidence
+        try:
+            source = SourceLink.model_validate(result["source_refs"][0])
+            if source.source_type != "github" or not _valid_source(source, context):
+                return evidence
+            code = code_evidence(context, arguments, result, source, collected_at)
+        except ValidationError:
+            return evidence
+        if code and all(item["id"] != str(code.id) for item in existing):
+            evidence.append(code.model_dump(mode="json"))
+        return evidence
     elif arguments.get("project_id") != str(context.project_id) or arguments.get(
         "environment_id"
     ) != str(context.environment_id):
@@ -246,12 +263,32 @@ def collect_evidence(
             service_ids = [UUID(requested_services[0])]
         else:
             service_ids = []
+        metadata = {}
+        summary = f"{len(matched)} record(s) from {name}"
+        if (
+            len(matched) == 1
+            and len(requested_services) == 1
+            and result["status"] == "ok"
+            and result.get("truncated") is False
+            and not result.get("error")
+        ):
+            fact = diagnostic_fact(name, arguments, matched[0])
+            if fact and name == "query_prometheus":
+                times = [_utc_timestamp(p["at"]) for p in matched[0]["points"]]
+                if any(a >= b for a, b in pairwise(times)) or (
+                    source.observed_at is not None and source.observed_at != times[-1]
+                ):
+                    fact = None
+                else:
+                    source = source.model_copy(update={"observed_at": times[-1]})
+            if fact:
+                metadata, summary = fact
         record = Evidence(
             id=UUID(evidence_id),
             investigation_id=context.investigation_id,
-            source=source.model_copy(update={"metadata": {}}),
+            source=source.model_copy(update={"metadata": metadata}),
             title=f"{name}: {source.source_type}",
-            summary=f"{len(matched)} record(s) from {name}",
+            summary=summary,
             excerpt=None,
             service_ids=service_ids,
             hypothesis_ids=[],
@@ -295,6 +332,8 @@ def update_hypotheses(
             or any(service not in context.service_ids for service in parsed.service_ids)
         ):
             raise ValueError("Out-of-scope evidence")
+        if parsed.id in evidence_by_id:
+            raise ValueError("Duplicate evidence ID")
         evidence_by_id[parsed.id] = parsed
     hypotheses = []
     relations = {}
@@ -335,7 +374,6 @@ def update_hypotheses(
             verified is not None
             and verified.status == "supported"
             and verified.investigation_id == context.investigation_id
-            and verified.title not in seen_titles
             and str(verified.id) not in relations
             and verified.evidence_ids
             and all(
@@ -343,6 +381,21 @@ def update_hypotheses(
                 for ref in verified.evidence_ids
             )
         ):
+            refs = {str(ref) for ref in verified.evidence_ids}
+            for candidate in hypotheses:
+                relation = relations[candidate["id"]]
+                same = candidate["title"] == verified.title
+                if relation["against"] and (
+                    same
+                    or refs.intersection(relation["for"])
+                    or refs.intersection(relation["against"])
+                ):
+                    return hypotheses, relations
+            for candidate in hypotheses:
+                if candidate["title"] == verified.title:
+                    hypotheses.remove(candidate)
+                    del relations[candidate["id"]]
+                    break
             if len(hypotheses) == 3:
                 del relations[hypotheses.pop()["id"]]
             hypotheses.append(verified.model_dump(mode="json"))

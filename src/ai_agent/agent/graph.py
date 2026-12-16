@@ -31,6 +31,8 @@ from ai_agent.core.logging import timed_event
 from ai_agent.domain.models import ExecutionBudget, InvestigationContext
 from ai_agent.llm.errors import LLMError, LLMResponseError
 from ai_agent.llm.types import ChatMessage, ChatProvider
+from ai_agent.mcp.client import KNOWLEDGE_TOOLS
+from ai_agent.mcp.retrieval import KnowledgeQuery, KnowledgeSearch, can_refine
 
 _DECISION = TypeAdapter(
     Annotated[ActionDecision | FinishDecision, Field(discriminator="kind")]
@@ -48,6 +50,7 @@ def build_graph(
     budget_cap: ExecutionBudget | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
     verify_hypothesis: HypothesisVerifier | None = None,
+    knowledge_search: KnowledgeSearch | None = None,
 ):
     control = ExecutionControl(is_cancel_requested, clock)
 
@@ -112,6 +115,21 @@ def build_graph(
                 if not isinstance(raw, (ActionDecision, FinishDecision)):
                     raise ValueError("Decision must be a typed action or finish")
                 decision = _DECISION.validate_python(raw)
+                if (
+                    isinstance(decision, ActionDecision)
+                    and decision.name in KNOWLEDGE_TOOLS
+                ):
+                    if (
+                        not knowledge_search
+                        or decision.name not in knowledge_search.schemas
+                        or not can_refine(state)
+                    ):
+                        raise ValueError("Knowledge search unavailable")
+                    query = KnowledgeQuery.model_validate(decision.arguments)
+                    query.check_scope(state["context"])
+                    decision = decision.model_copy(
+                        update={"arguments": query.model_dump()}
+                    )
                 break
             except RunStopped as exc:
                 return {**exc.state_update(), "step": state["step"] + 1}
@@ -268,9 +286,14 @@ def build_graph(
             try:
                 async with control.bounded(state):
                     count += 1
-                    result = await tool_executor.execute(
-                        action["name"], action["arguments"]
+                    executor = (
+                        knowledge_search
+                        if action["name"] in KNOWLEDGE_TOOLS
+                        else tool_executor
                     )
+                    if executor is None:
+                        raise ValueError("Knowledge search unavailable")
+                    result = await executor.execute(action["name"], action["arguments"])
             except RunStopped as exc:
                 event["outcome"] = exc.status
                 return {**exc.state_update(), "tool_calls_count": count}
@@ -346,9 +369,11 @@ def build_graph(
         added = state["evidence"][
             action.get("prior_evidence", len(state["evidence"])) :
         ]
-        review = review_step(state["step"], action, added)
+        history = state.get("hypothesis_history", [])
+        if action["name"] not in KNOWLEDGE_TOOLS:
+            history = [*history, review_step(state["step"], action, added)]
         return {
-            "hypothesis_history": [*state.get("hypothesis_history", []), review],
+            "hypothesis_history": history,
             "observations": [*state["observations"], observation],
             "pending_action": None,
             "validated_action": None,

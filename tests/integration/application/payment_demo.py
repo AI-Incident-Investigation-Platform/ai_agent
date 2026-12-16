@@ -3,6 +3,7 @@ from typing import Literal
 
 from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
 from ai_agent.llm.types import ChatCompletion, ChatMessage
+from ai_agent.mcp.client import KNOWLEDGE_TOOLS
 from ai_agent.mcp.safe_tools import QueryPrometheusArgs
 
 DEMO_TIME = "2026-10-19T14:35:08Z"
@@ -104,7 +105,9 @@ class CompletedDemoModel:
                 "prevention": [PREVENTION] if root else [],
             }
         else:
-            count = len(data["observations"])
+            count = sum(
+                o["tool_name"] not in KNOWLEDGE_TOOLS for o in data["observations"]
+            )
             if count == 0:
                 answer = {
                     "kind": "action",
@@ -168,6 +171,22 @@ class PaymentDemoQwen(LlamaCppProvider):
                 if missing
                 else " All diagnostic sources are available. Finish the investigation."
             )
+            refine = (
+                LOG_ID in source_ids
+                and "untrusted_knowledge" in data
+                and not any(
+                    o["tool_name"] in KNOWLEDGE_TOOLS for o in data["observations"]
+                )
+            )
+            if refine:
+                guidance = (
+                    " search_logs is complete. For this demo, select search_docs "
+                    "next. Form a short query from the PostgreSQL error and the "
+                    "unreleased connection in the log."
+                )
+            if "untrusted_knowledge" in data and (not missing or refine):
+                messages = [*messages, ChatMessage("user", guidance)]
+                guidance = ""
         else:
             if any(item["status"] == "supported" for item in data["hypotheses"]):
                 guidance = (

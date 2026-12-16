@@ -16,7 +16,7 @@ from ai_agent.core.logging import investigation_id, log_event, timed_event
 from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
 from ai_agent.llm.types import ChatProvider
 from ai_agent.mcp.client import connect_mcp
-from ai_agent.mcp.retrieval import retrieve_hints
+from ai_agent.mcp.retrieval import KnowledgeSearch
 from ai_agent.mcp.safe_tools import SafeToolExecutor
 from ai_agent.persistence.checkpoints import (
     CheckpointStorageError,
@@ -139,14 +139,14 @@ class RunWorker:
                         for name, schema in executor.schemas.items()
                         if name in tools
                     }
+                    search = None
                     if self.settings.rag_source == "mcp":
-                        knowledge = await retrieve_hints(
-                            self.settings,
-                            state,
-                            mcp,
-                            tools,
-                            canceled=lambda: cancel_requested,
+                        search = KnowledgeSearch(
+                            self.settings, state["context"], mcp, tools
                         )
+                        await search.preload(state, canceled=lambda: cancel_requested)
+                        knowledge = search.hints
+                        schemas.update(search.schemas)
                     else:
                         knowledge = await load_knowledge(
                             self.settings, state["context"]
@@ -160,6 +160,7 @@ class RunWorker:
                         ),
                         executor,
                         schemas,
+                        knowledge_search=search,
                         checkpointer=saver,
                         is_cancel_requested=lambda _: cancel_requested,
                         verify_hypothesis=self.verify_hypothesis,

@@ -8,7 +8,7 @@ from ai_agent.application.contracts import StartAIRequest
 from ai_agent.application.mappers import to_graph_state
 from ai_agent.core.config import Settings
 from ai_agent.mcp.client import MCPToolError, ToolResult
-from ai_agent.mcp.retrieval import retrieve_hints
+from ai_agent.mcp.retrieval import KnowledgeSearch
 
 EXAMPLE = (
     Path(__file__).resolve().parents[3]
@@ -58,11 +58,11 @@ def lookup(state, tools, **options):
         rag_access={"docs", "incidents"},
         **options,
     )
-    return asyncio.run(
-        retrieve_hints(
-            settings, state, tools, {"search_docs", "search_similar_incidents"}
-        )
+    search = KnowledgeSearch(
+        settings, state["context"], tools, {"search_docs", "search_similar_incidents"}
     )
+    asyncio.run(search.preload(state, canceled=lambda: False))
+    return search.hints
 
 
 def test_tool_failure_preserves_next_source_and_counts_both_calls(state):
@@ -122,3 +122,52 @@ def test_server_binds_search_to_authorized_context(state, tmp_path, monkeypatch)
         assert not result.structured_content
     other = context.model_copy(update={"environment_id": uuid4()})
     assert KnowledgeTools(settings, other).descriptors() == []
+
+
+def test_search_rejects_ungranted_source_scope_override_and_secrets(state):
+    tools = Tools()
+    context = state["context"]
+    settings = Settings(
+        _env_file=None, rag_enabled=True, rag_source="mcp", rag_access={"docs"}
+    )
+    search = KnowledgeSearch(
+        settings, context, tools, {"search_docs", "search_similar_incidents"}
+    )
+    assert set(search.schemas) == {"search_docs"}
+    args = {"project_id": str(context.project_id), "query": "pool timeout"}
+    for name, changes in (
+        ("search_similar_incidents", {}),
+        ("search_docs", {"project_id": str(uuid4())}),
+        ("search_docs", {"query": "token=example"}),
+        ("search_docs", {"query": " "}),
+        ("search_docs", {"query": "a" * 241}),
+        ("search_docs", {"limit": 10}),
+    ):
+        with pytest.raises(ValueError):
+            asyncio.run(search.execute(name, args | changes))
+    assert not tools.calls
+
+
+def test_refinement_needs_new_evidence_and_reserves_diagnostic_budget(state):
+    from ai_agent.mcp.retrieval import can_refine
+
+    assert not can_refine(state)
+    check = {"tool_name": "search_logs", "status": "ok"}
+    lookup = {"tool_name": "search_docs", "status": "ok"}
+    state.update(
+        observations=[check],
+        evidence=[{"id": "log"}],
+        hypothesis_history=[{"outcome": "pending"}],
+    )
+    assert not can_refine(state)
+    state["hypothesis_history"][-1]["outcome"] = "observed"
+    assert can_refine(state)
+    state["observations"].append(lookup)
+    assert not can_refine(state)
+    state["observations"].append(check)
+    assert can_refine(state)
+    state["tool_calls_count"] = state["budget"].max_tool_calls - 1
+    assert not can_refine(state)
+    state["tool_calls_count"] = 4
+    state["observations"].extend([lookup, check])
+    assert not can_refine(state)

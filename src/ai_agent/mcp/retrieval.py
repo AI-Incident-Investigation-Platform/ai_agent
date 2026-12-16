@@ -3,7 +3,7 @@ import logging
 from collections.abc import Callable
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from ai_agent.agent.state import InvestigationState
 from ai_agent.core.config import Settings
@@ -74,51 +74,108 @@ def _hint(
     }
 
 
-async def retrieve_hints(
-    settings: Settings,
-    state: InvestigationState,
-    mcp: ToolTransport,
-    available: set[str],
-    *,
-    canceled: Callable[[], bool] = lambda: False,
-) -> list[dict]:
-    context = state["context"]
-    query = context.alert_summary[:1000]
-    if (
-        not settings.rag_enabled
-        or settings.rag_source != "mcp"
-        or not context.service_ids
-        or not safe_text(query)
-    ):
-        return []
-    hints = []
-    for name, access in KNOWLEDGE_TOOLS.items():
-        if name not in available or access not in settings.rag_access:
-            continue
+class KnowledgeQuery(ContractModel):
+    project_id: str
+    query: str = Field(min_length=1, max_length=240)
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not safe_text(value):
+            raise ValueError("Unsafe search query")
+        return value
+
+    def check_scope(self, context: InvestigationContext) -> None:
+        if self.project_id != str(context.project_id):
+            raise ValueError("Wrong project")
         if (
-            canceled()
-            or state["tool_calls_count"] >= state["budget"].max_tool_calls - 1
+            self.query.casefold()
+            == " ".join(context.alert_summary[:1000].split()).casefold()
         ):
-            break
-        state["tool_calls_count"] += 1
+            raise ValueError("Repeated initial query")
+
+
+def can_refine(state: InvestigationState) -> bool:
+    observations = state["observations"]
+    history = state.get("hypothesis_history", [])
+    return bool(
+        history
+        and history[-1]["outcome"] != "pending"
+        and observations
+        and observations[-1]["tool_name"] not in KNOWLEDGE_TOOLS
+        and observations[-1]["status"] == "ok"
+        and state["evidence"]
+        and sum(o["tool_name"] in KNOWLEDGE_TOOLS for o in observations) < 2
+        and state["tool_calls_count"] + 1 < state["budget"].max_tool_calls
+        and state["step"] + 1 < state["budget"].max_steps
+    )
+
+
+class KnowledgeSearch:
+    def __init__(
+        self,
+        settings: Settings,
+        context: InvestigationContext,
+        mcp: ToolTransport,
+        available: set[str],
+    ):
+        self.context = context
+        self.mcp = mcp
+        self.min_score = settings.rag_min_score
+        self.hints: list[dict] = []
+        self.schemas = {
+            name: KnowledgeQuery
+            for name, grant in KNOWLEDGE_TOOLS.items()
+            if settings.rag_enabled
+            and settings.rag_source == "mcp"
+            and context.service_ids
+            and name in available
+            and grant in settings.rag_access
+        }
+
+    async def preload(
+        self, state: InvestigationState, *, canceled: Callable[[], bool]
+    ) -> None:
+        query = self.context.alert_summary[:1000]
+        if not safe_text(query):
+            return
+        for name in self.schemas:
+            if (
+                canceled()
+                or state["tool_calls_count"] >= state["budget"].max_tool_calls - 1
+            ):
+                break
+            state["tool_calls_count"] += 1
+            await self._lookup(name, query)
+
+    async def execute(self, name: str, arguments: dict) -> dict:
+        args = KnowledgeQuery.model_validate(arguments)
+        args.check_scope(self.context)
+        if name not in self.schemas:
+            raise ValueError("Knowledge search outside investigation scope")
+        status = await self._lookup(name, args.query)
+        return {"status": status, "items": [], "source_refs": [], "truncated": False}
+
+    async def _lookup(self, name: str, query: str) -> str:
+        source = "docs_rag" if name == "search_docs" else "incident_memory"
+        self.hints[:] = [hint for hint in self.hints if hint["type"] != source]
         try:
             with timed_event(logger, "rag.mcp", tool_name=name) as event:
                 async with asyncio.timeout(4):
-                    result = await mcp.call(
+                    result = await self.mcp.call(
                         name,
                         {
-                            "project_id": str(context.project_id),
+                            "project_id": str(self.context.project_id),
                             "query": query,
                             "limit": 1,
                         },
                     )
-                hint = _hint(name, result, context, settings.rag_min_score)
+                hint = _hint(name, result, self.context, self.min_score)
                 if hint:
-                    hints.append(hint)
-                else:
-                    event["outcome"] = (
-                        "empty" if result.status == "empty" else "rejected"
-                    )
+                    self.hints.append(hint)
+                    return "ok"
+                event["outcome"] = "empty" if result.status == "empty" else "rejected"
+                return "empty" if result.status == "empty" else "error"
         except MCPClientError, TimeoutError, ValueError:
-            continue
-    return hints
+            return "error"

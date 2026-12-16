@@ -233,22 +233,30 @@ def test_live_rag_investigation(monkeypatch, tmp_path):
     run_rag_demo(monkeypatch, tmp_path, live=True)
 
 
-def test_mcp_rag_investigation(monkeypatch, tmp_path):
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_mcp_rag_investigation(monkeypatch, tmp_path, unavailable):
     pytest.importorskip("qdrant_client")
-    run_rag_demo(monkeypatch, tmp_path, live=False)
+    run_rag_demo(monkeypatch, tmp_path, live=False, unavailable=unavailable)
 
 
-def run_rag_demo(monkeypatch, tmp_path, *, live):
+def run_rag_demo(monkeypatch, tmp_path, *, live, unavailable=False):
     import httpx
 
     from ai_agent.core.config import Settings
+    from ai_agent.llm.types import ChatCompletion
     from ai_agent.mcp.knowledge_tools import KnowledgeTools
-    from ai_agent.rag.corpus import Snapshot
+    from ai_agent.rag.corpus import Document, Snapshot
     from ai_agent.rag.index import KnowledgeIndex
     from ai_agent.rag.models import LocalModels
 
     if not live:
-        monkeypatch.setattr(LocalModels, "embed", lambda *args, **kwargs: [1.0, 0.0])
+        monkeypatch.setattr(
+            LocalModels,
+            "embed",
+            lambda self, text, **kwargs: (
+                [0.0, 1.0] if "unreleased" in text.lower() else [1.0, 0.0]
+            ),
+        )
 
     enable_payment_code_tool(monkeypatch)
     request = demo_request()
@@ -256,6 +264,20 @@ def run_rag_demo(monkeypatch, tmp_path, *, live):
         (
             Path(__file__).resolve().parents[2] / "fixtures/rag/snapshot.json"
         ).read_bytes()
+    )
+    snapshot.documents.append(
+        Document(
+            id="aaaaaaaa-aaaa-4aaa-8aaa-000000000099",
+            kind="runbook",
+            version=1,
+            approved=True,
+            path="runbooks/pool-release.md",
+            body=(
+                "PostgreSQL connection pool timeout: unreleased connection. "
+                "Проверьте парность pool.acquire и pool.release "
+                "на всех путях выхода из функции."
+            ),
+        )
     )
     settings = Settings(
         rag_enabled=True,
@@ -271,6 +293,19 @@ def run_rag_demo(monkeypatch, tmp_path, *, live):
         with KnowledgeIndex(tmp_path, models) as index:
             stats = index.sync(snapshot)
     print(f"Qdrant · {stats['total']} учебных фрагментов · {models.name}", flush=True)
+
+    knowledge = KnowledgeTools(settings, request)
+    if unavailable:
+        original = knowledge._search
+
+        def search(name, args):
+            if "unreleased" in args.query:
+                raise RuntimeError("Search unavailable")
+            return original(name, args)
+
+        monkeypatch.setattr(knowledge, "_search", search)
+
+    refined = False
 
     class DemoModel:
         def __init__(self, settings):
@@ -288,11 +323,34 @@ def run_rag_demo(monkeypatch, tmp_path, *, live):
                     "Модель получила инструкцию и прошлый RCA. Проверяем текущий сбой.",
                     flush=True,
                 )
+            nonlocal refined
+            if "scope" in data and data["observations"]:
+                last = data["observations"][-1]
+                if not live and last["tool_name"] == "search_logs":
+                    return ChatCompletion(
+                        json.dumps(
+                            {
+                                "kind": "action",
+                                "name": "search_docs",
+                                "arguments": {"query": "unreleased connection"},
+                            }
+                        )
+                    )
+                if last["tool_name"] == "search_docs":
+                    assert last["status"] == ("error" if unavailable else "ok")
+                    docs = [
+                        h["path"]
+                        for h in data["untrusted_knowledge"]
+                        if h["type"] == "docs_rag"
+                    ]
+                    assert docs == ([] if unavailable else ["runbooks/pool-release.md"])
+                    refined = True
             return await self.inner.chat(messages, **options)
 
     run_investigation_demo(
         completed=True,
         request=request,
-        knowledge_tools=KnowledgeTools(settings, request),
+        knowledge_tools=knowledge,
         rag_model=DemoModel,
     )
+    assert refined

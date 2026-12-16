@@ -4,6 +4,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from ai_agent.agent.state import InvestigationState
+from ai_agent.mcp.client import KNOWLEDGE_TOOLS
 
 
 class ActionDecision(BaseModel):
@@ -20,6 +21,8 @@ class ActionDecision(BaseModel):
         ).model_dump(mode="json", by_alias=True)
 
     def signature(self, arguments: dict[str, object]) -> str:
+        if self.name in KNOWLEDGE_TOOLS:
+            arguments = {**arguments, "query": str(arguments["query"]).casefold()}
         return json.dumps([self.name, arguments], sort_keys=True)
 
 

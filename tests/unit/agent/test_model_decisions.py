@@ -95,3 +95,46 @@ def test_schema_mode_offers_one_replan_after_duplicate(change_query):
     else:
         assert decision.kind == "finish"
     assert len(schemas) == 3
+
+
+@pytest.mark.parametrize("query", ["POOL   Timeout", "payment-service HTTP 500 spike"])
+def test_native_search_replans_after_repeated_query(query):
+    from ai_agent.agent.decisions import ActionDecision
+    from ai_agent.llm.types import ToolCall
+    from ai_agent.mcp.retrieval import KnowledgeQuery
+
+    state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
+    args = {"project_id": str(state["context"].project_id), "query": "pool timeout"}
+    previous = ActionDecision(
+        kind="action", name="search_docs", tool_call_id="first", arguments=args
+    )
+    state.update(
+        observations=[{"tool_name": "search_logs", "status": "ok"}],
+        evidence=[{"id": "log", "summary": "timeout"}],
+        hypothesis_history=[
+            {
+                "check": "logs",
+                "outcome": "observed",
+                "reason": "timeout",
+                "question": None,
+                "target": None,
+                "follow_up": None,
+            }
+        ],
+        action_history=[previous.signature(args)],
+    )
+    calls = []
+
+    class Model:
+        async def chat(self, messages, *, tools):
+            calls.append([tool["function"]["name"] for tool in tools])
+            if len(calls) == 1:
+                return ChatCompletion(
+                    None, (ToolCall("next", "search_docs", args | {"query": query}),)
+                )
+            return ChatCompletion('{"kind":"finish","reason":"no more checks"}')
+
+    decisions = ModelDecisions(Model(), {"search_docs": KnowledgeQuery})
+    assert asyncio.run(decisions.decide(state)).kind == "finish"
+    assert len(calls) == 2
+    assert calls[0] == ["search_docs"]

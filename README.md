@@ -323,11 +323,19 @@ uv run --locked ruff format --check .
 uv run --locked python scripts/demo_investigation.py --full
 uv run --locked python scripts/evaluate_investigations.py --repetitions 3
 uv run --locked python scripts/evaluate_investigations.py --live
+uv run --locked python scripts/evaluate_investigations.py --live --case misleading-rca
 ```
 
 `--full` включает контрактные и интеграционные тесты на временной PostgreSQL,
 live-тесты модели запускаются явно. `evaluate_investigations.py --live`
 проверяет выбор инструментов живой моделью на синтетической телеметрии.
+Набор включает 14 сценариев. Три требуют подтверждённой причины, остальные
+проверяют, что агент оставит причину открытой при нехватке данных.
+В `misleading-rca` прошлый отчёт передаётся как синтетическая подсказка без поиска.
+Входные данные лежат в `tests/fixtures/investigation_cases.json`, критерии оценки
+в `tests/fixtures/investigation_expectations.json`. Отчёт показывает число ложных
+подтверждений (`false_confirmations`), пропусков (`misses`), время и число вызовов
+имитации MCP. Неверная причина вместо ожидаемой считается обеими ошибками.
 Совместная приёмка с `incidents` и источниками команды проводится отдельно.
 
 [Карта проекта](docs/00_START_HERE.md) · [План задач](docs/tasks/README.md) ·

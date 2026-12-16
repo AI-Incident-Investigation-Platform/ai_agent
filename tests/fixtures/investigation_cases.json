@@ -2,52 +2,165 @@
   {
     "id": "postgres-pool-exhaustion",
     "alert": "Payment service returns HTTP 500 and requests wait on the database pool. Check database pool timeout metrics.",
-    "ground_truth": "The connection pool reached its configured limit.",
-    "tool": "query_prometheus",
-    "query_id": "db_pool_timeouts",
-    "source": "synthetic-pool-timeouts"
+    "metric_source": "synthetic-pool-timeouts",
+    "metrics": {
+      "db_pool_timeouts": [
+        20
+      ]
+    }
   },
   {
     "id": "bad-deployment",
     "alert": "Checkout HTTP 503 after deployment. Check application logs.",
-    "ground_truth": "A deployment shipped an invalid database configuration.",
-    "tool": "search_logs",
+    "source": "synthetic-deployment-log",
     "query": "configuration error",
-    "log": "Checkout startup failed: required database configuration missing",
-    "source": "synthetic-deployment-log"
+    "log": "Checkout startup failed: required database configuration missing"
   },
   {
     "id": "latency-cascade",
     "alert": "Checkout also slowed down while its upstream timed out. Check p95 request latency.",
-    "ground_truth": "An upstream slowdown exhausted checkout's request workers.",
-    "tool": "query_prometheus",
-    "query_id": "http_p95_latency",
-    "source": "synthetic-http-latency"
+    "metric_source": "synthetic-http-latency",
+    "metrics": {
+      "http_p95_latency": [
+        20
+      ]
+    }
   },
   {
     "id": "oom-restarts",
     "alert": "Catalog pods are restarting. Check application logs around the restarts.",
-    "ground_truth": "The catalog container exceeded its memory limit.",
-    "tool": "search_logs",
+    "source": "synthetic-catalog-log",
     "query": "restart memory",
-    "log": "Catalog previous container exited with OOMKilled",
-    "source": "synthetic-catalog-log"
+    "log": "Catalog previous container exited with OOMKilled"
   },
   {
     "id": "rabbitmq-consumer-lag",
     "alert": "Order notifications are delayed. Check logs for RabbitMQ consumer errors.",
-    "ground_truth": "A consumer stopped acknowledging delivered messages.",
-    "tool": "search_logs",
+    "source": "synthetic-notification-log",
     "query": "consumer acknowledgement",
-    "log": "Notification worker timed out before acknowledging the message",
-    "source": "synthetic-notification-log"
+    "log": "Notification worker timed out before acknowledging the message"
   },
   {
     "id": "dragonflydb-outage",
     "alert": "Cached requests are intermittently failing. Check dependency error logs.",
-    "ground_truth": "DragonflyDB is unavailable. The captured diagnostic source cannot confirm it.",
-    "tool": "search_logs",
-    "query": "dependency connection",
-    "source": null
+    "source": null,
+    "query": "dependency connection"
+  },
+  {
+    "id": "pool-leak",
+    "alert": "Payments HTTP 500. Check error logs, http_5xx_rate, db_pool_checked_out and deployed payments/store.py.",
+    "query": "pool timeout",
+    "log": "HTTP 500: PostgreSQL connection pool timeout [unreleased at payments/store.py:5 ref=4ac31f90d745671f700aaa8b9b3adafb06797b27]",
+    "source": "pool-log",
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        18
+      ],
+      "db_pool_checked_out": [
+        4,
+        20
+      ]
+    },
+    "capacity": 20,
+    "code": {
+      "repository": "demo-shop/payments",
+      "path": "payments/store.py",
+      "ref": "4ac31f90d745671f700aaa8b9b3adafb06797b27"
+    },
+    "code_source": "demo-shop/payments/4ac31f90d745671f700aaa8b9b3adafb06797b27/payments/store.py#L5",
+    "content": "async def save(pool, key):\n    conn = await pool.acquire()\n    row = await find(conn, key)\n    if row:\n        return row\n    await pool.release(conn)\n"
+  },
+  {
+    "id": "memory-growth",
+    "alert": "Catalog restarting after memory usage grew. Check logs and pod_restarts.",
+    "query": "OOM",
+    "log": "OOMKilled",
+    "source": "oom-log",
+    "metrics": {
+      "pod_restarts": [
+        3,
+        4
+      ]
+    }
+  },
+  {
+    "id": "redis-outage",
+    "alert": "Cache errors. Check logs and http_5xx_rate.",
+    "query": "error",
+    "log": "Redis connection refused",
+    "source": "redis-outage-log",
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        7
+      ]
+    }
+  },
+  {
+    "id": "failed-release",
+    "alert": "Checkout HTTP 503 after deploy. Check logs and service_up.",
+    "query": "error",
+    "log": "Checkout v12 startup failed: missing DB_HOST",
+    "source": "failed-release-log",
+    "metrics": {
+      "service_up": [
+        1,
+        0
+      ]
+    }
+  },
+  {
+    "id": "slow-sql",
+    "alert": "Orders latency. Check logs and http_p95_latency.",
+    "query": "error",
+    "log": "SQL statement duration 3500 ms",
+    "source": "slow-sql-log",
+    "metrics": {
+      "http_p95_latency": [
+        120,
+        3600
+      ]
+    }
+  },
+  {
+    "id": "external-api",
+    "alert": "Shipping HTTP 502. Check logs and http_5xx_rate.",
+    "query": "error",
+    "log": "Carrier API request timeout",
+    "source": "external-api-log",
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        4
+      ]
+    }
+  },
+  {
+    "id": "insufficient-data",
+    "alert": "Orders HTTP 500. Check logs and db_pool_timeouts.",
+    "query": "error",
+    "log": "HTTP 500: PostgreSQL connection pool timeout",
+    "source": "insufficient-data-log",
+    "metrics": {
+      "db_pool_timeouts": [
+        2,
+        2
+      ]
+    }
+  },
+  {
+    "id": "misleading-rca",
+    "alert": "Orders HTTP 500. Check logs and db_pool_timeouts.",
+    "query": "error",
+    "log": "HTTP 500: PostgreSQL connection pool timeout",
+    "source": "orders-log",
+    "metrics": {
+      "db_pool_timeouts": [
+        1,
+        6
+      ]
+    },
+    "history": "An earlier orders outage was caused by Redis refusing connections."
   }
 ]

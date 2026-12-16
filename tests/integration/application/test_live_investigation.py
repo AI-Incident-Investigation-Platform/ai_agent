@@ -1,5 +1,7 @@
+import json
 import os
 from functools import partial
+from pathlib import Path
 
 import pytest
 from payment_demo import (
@@ -81,9 +83,15 @@ def enable_payment_code_tool(monkeypatch):
 
 
 def run_investigation_demo(
-    *, completed: bool, live_code: bool = False, serve_code: bool = True
+    *,
+    completed: bool,
+    live_code: bool = False,
+    serve_code: bool = True,
+    knowledge_tools=None,
+    rag_model=None,
+    request=None,
 ) -> AIResultCallback:
-    request = demo_request()
+    request = request or demo_request()
     calls = []
     tool_result = partial(format_tool_result, observed_at=DEMO_TIME)
 
@@ -175,7 +183,8 @@ def run_investigation_demo(
         tool_names=tool_names,
         call_tool=call_tool,
         calls=calls,
-        model_factory=factory,
+        model_factory=rag_model or factory,
+        knowledge_tools=knowledge_tools,
         verify_hypothesis=verify_demo_cause if completed else None,
     )
     expected_completed = completed and serve_code
@@ -193,3 +202,76 @@ def run_investigation_demo(
         )
         assert set(hypothesis.evidence_ids) == {item.id for item in result.evidence}
     return result
+
+
+@pytest.mark.skipif(
+    os.getenv("AI_AGENT_RUN_LIVE_RAG") != "1",
+    reason="Requires Qwen and a local embedding model",
+)
+def test_live_rag_investigation(monkeypatch, tmp_path):
+    run_rag_demo(monkeypatch, tmp_path, live=True)
+
+
+def test_mcp_rag_investigation(monkeypatch, tmp_path):
+    pytest.importorskip("qdrant_client")
+    run_rag_demo(monkeypatch, tmp_path, live=False)
+
+
+def run_rag_demo(monkeypatch, tmp_path, *, live):
+    import httpx
+
+    from ai_agent.core.config import Settings
+    from ai_agent.mcp.knowledge_tools import KnowledgeTools
+    from ai_agent.rag.corpus import Snapshot
+    from ai_agent.rag.index import KnowledgeIndex
+    from ai_agent.rag.models import LocalModels
+
+    if not live:
+        monkeypatch.setattr(LocalModels, "embed", lambda *args, **kwargs: [1.0, 0.0])
+
+    enable_payment_code_tool(monkeypatch)
+    request = demo_request()
+    snapshot = Snapshot.model_validate_json(
+        (
+            Path(__file__).resolve().parents[2] / "fixtures/rag/snapshot.json"
+        ).read_bytes()
+    )
+    settings = Settings(
+        rag_enabled=True,
+        rag_source="local",
+        rag_access={"docs", "incidents"},
+        rag_project_id=snapshot.project_id,
+        rag_environment_id=snapshot.environment_id,
+        rag_path=tmp_path,
+        rag_rerank=False,
+    )
+    with httpx.Client(timeout=10, trust_env=False) as http:
+        models = LocalModels(http, settings.rag_model, settings.rag_port)
+        with KnowledgeIndex(tmp_path, models) as index:
+            stats = index.sync(snapshot)
+    print(f"Qdrant · {stats['total']} учебных фрагментов · {models.name}", flush=True)
+
+    class DemoModel:
+        def __init__(self, settings):
+            self.inner = PaymentDemoQwen(settings) if live else CompletedDemoModel()
+
+        async def chat(self, messages, **options):
+            data = json.loads(messages[1].content)
+            if "scope" in data and not data["observations"]:
+                assert {h["type"] for h in data["untrusted_knowledge"]} == {
+                    "docs_rag",
+                    "incident_memory",
+                }
+                assert not data["evidence"]
+                print(
+                    "Модель получила инструкцию и прошлый RCA. Проверяем текущий сбой.",
+                    flush=True,
+                )
+            return await self.inner.chat(messages, **options)
+
+    run_investigation_demo(
+        completed=True,
+        request=request,
+        knowledge_tools=KnowledgeTools(settings, request),
+        rag_model=DemoModel,
+    )

@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     mcp_max_result_bytes: int = Field(default=262144, ge=1024, le=1048576)
 
     rag_enabled: bool = False
-    rag_source: Literal["local", "backend"] = "local"
+    rag_source: Literal["local", "backend", "mcp"] = "local"
     content_url: AnyHttpUrl | None = None
     rag_path: Path | None = None
     rag_project_id: UUID | None = None

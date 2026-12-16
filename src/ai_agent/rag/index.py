@@ -9,11 +9,10 @@ from pydantic import Field
 from qdrant_client import QdrantClient, models
 
 from ai_agent.domain.models import ContractModel, SourceLink
-from ai_agent.mcp.client import ToolResult
+from ai_agent.mcp.client import KNOWLEDGE_TOOLS, ToolResult
 from ai_agent.rag.corpus import Snapshot, safe_text
 
 _COLLECTION = "knowledge_v1"
-_TOOLS = {"search_docs": "docs", "search_similar_incidents": "incidents"}
 
 
 class Encoder(Protocol):
@@ -141,7 +140,7 @@ class KnowledgeIndex:
         self, scope: Scope, name: str, arguments: dict, *, min_score: float = 0.6
     ) -> ToolResult:
         request = Search.model_validate(arguments)
-        access = _TOOLS[name]
+        access = KNOWLEDGE_TOOLS[name]
         result = ToolResult(
             status="empty",
             summary="Нет совпадений",

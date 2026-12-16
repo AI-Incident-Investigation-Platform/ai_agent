@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from functools import partial
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -15,11 +16,12 @@ from ai_agent.core.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_TESTS = {
+    "rag": "test_live_rag_investigation",
     "live": "test_live_model_collects_mcp_evidence_and_writes_rca",
     "completed": "test_verified_demo_writes_completed_rca",
     "live-code": "test_live_model_investigates_payment_code",
 }
-LIVE_MODES = {"live", "live-code"}
+LIVE_MODES = {"live", "live-code", "rag"}
 
 
 def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
@@ -29,6 +31,7 @@ def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
         "AI_AGENT_TEST_RETAINED_SCHEMA": retained_schema,
         "AI_AGENT_RUN_LIVE_LLM": "1" if mode == "live" else "0",
         "AI_AGENT_RUN_LIVE_CODE": "1" if mode == "live-code" else "0",
+        "AI_AGENT_RUN_LIVE_RAG": "1" if mode == "rag" else "0",
     }
     if mode in DEMO_TESTS:
         test = DEMO_TESTS[mode]
@@ -135,6 +138,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Локальный прогон AI-расследования")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--rag",
+        dest="mode",
+        action="store_const",
+        const="rag",
+        help="поиск через MCP, затем расследование с Qwen и BGE-M3",
+    )
+    mode.add_argument(
         "--full",
         dest="mode",
         action="store_const",
@@ -169,6 +179,21 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.keep and args.mode not in DEMO_TESTS:
         parser.error(
-            "--keep используется только вместе с --live, --completed или --live-code"
+            "--keep используется только вместе с --live, --completed, "
+            "--live-code или --rag"
         )
+    if args.mode == "rag":
+        if find_spec("qdrant_client") is None:
+            parser.error("Для --rag запустите uv run --locked --extra rag")
+        settings = Settings()
+        try:
+            with httpx.Client(timeout=3, trust_env=False) as client:
+                response = client.get(f"http://127.0.0.1:{settings.rag_port}/v1/models")
+                response.raise_for_status()
+                if settings.rag_model not in [
+                    item["id"] for item in response.json()["data"]
+                ]:
+                    parser.error("Проверьте AI_AGENT_RAG_MODEL и --alias модели")
+        except httpx.HTTPError, ValueError, KeyError, TypeError:
+            parser.error("Проверьте сервер эмбеддингов и AI_AGENT_RAG_PORT")
     raise SystemExit(main(args.mode, args.keep))

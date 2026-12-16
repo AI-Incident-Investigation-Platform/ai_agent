@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from ai_agent.core.config import Settings
 from ai_agent.domain.models import SourceLink
 
-# Read-only MVP names from docs/contracts/mcp/tool-catalog.json. P2 tools excluded.
+KNOWLEDGE_TOOLS = {"search_docs": "docs", "search_similar_incidents": "incidents"}
 MVP_TOOLS = frozenset(
     {
         "search_logs",
@@ -106,7 +106,7 @@ class MCPToolClient:
         self._session = session
         self._call_timeout = call_timeout_seconds
         self._max_result_bytes = max_result_bytes
-        self._allowed = allowed_tools & MVP_TOOLS
+        self._allowed = allowed_tools & (MVP_TOOLS | frozenset(KNOWLEDGE_TOOLS))
         self._discovered: dict[str, AvailableTool] = {}
 
     @property
@@ -232,6 +232,14 @@ async def connect_mcp(settings: Settings) -> AsyncIterator[MCPToolClient]:
             raise MCPClientError("MCP connection failed") from exc
         yield MCPToolClient(
             session,
+            allowed_tools=MVP_TOOLS
+            | frozenset(
+                name
+                for name, access in KNOWLEDGE_TOOLS.items()
+                if settings.rag_enabled
+                and settings.rag_source == "mcp"
+                and access in settings.rag_access
+            ),
             call_timeout_seconds=settings.mcp_call_timeout_seconds,
             max_result_bytes=settings.mcp_max_result_bytes,
         )

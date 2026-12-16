@@ -51,6 +51,7 @@ def run_terminal_demo(
     calls,
     model_factory=None,
     verify_hypothesis=None,
+    knowledge_tools=None,
 ) -> AIResultCallback:
     dsn = os.getenv("AI_AGENT_TEST_POSTGRES_DSN")
     if not dsn:
@@ -58,15 +59,39 @@ def run_terminal_demo(
     retained_schema = os.getenv("AI_AGENT_TEST_RETAINED_SCHEMA")
 
     async def run():
+        rag_calls = []
+
         async def list_tools(_context, _params):
             return types.ListToolsResult(
                 tools=[
                     types.Tool(name=name, inputSchema=SCHEMAS[name].model_json_schema())
                     for name in tool_names
                 ]
+                + (knowledge_tools.descriptors() if knowledge_tools else [])
             )
 
-        mcp = Server("ai-agent-demo", on_list_tools=list_tools, on_call_tool=call_tool)
+        async def dispatch(context, params):
+            if knowledge_tools and params.name in {
+                "search_docs",
+                "search_similar_incidents",
+            }:
+                response = await knowledge_tools.call(params.name, params.arguments)
+                payload = response.structured_content
+                assert payload and payload["status"] == "ok"
+                item = payload["items"][0]
+                ref = payload["source_refs"][0]
+                rag_calls.append(ref["source_id"])
+                print(
+                    f"MCP {params.name} → {ref['metadata']['path']} "
+                    f"· версия {ref['metadata']['version']} "
+                    f"· сходство {item['score']:.3f}\n"
+                    f"  {item.get('excerpt') or item.get('summary')}",
+                    flush=True,
+                )
+                return response
+            return await call_tool(context, params)
+
+        mcp = Server("ai-agent-demo", on_list_tools=list_tools, on_call_tool=dispatch)
         sessions = StreamableHTTPSessionManager(mcp, json_response=True, stateless=True)
         app = Starlette(
             routes=[Mount("/", app=sessions.handle_request)],
@@ -86,6 +111,15 @@ def run_terminal_demo(
                 auth_url=None,
                 incidents_url=None,
             )
+            if knowledge_tools:
+                settings = settings.model_copy(
+                    update={
+                        "rag_enabled": True,
+                        "rag_source": "mcp",
+                        "rag_access": frozenset({"docs", "incidents"}),
+                        "rag_path": None,
+                    }
+                )
             server_task = asyncio.create_task(server.serve(sockets=[sock]))
             try:
                 async with asyncio.timeout(5):
@@ -94,7 +128,7 @@ def run_terminal_demo(
                             server_task.result()
                             pytest.fail("The local MCP server failed to start")
                         await asyncio.sleep(0.01)
-                return await verify_run(settings)
+                return await verify_run(settings, rag_calls)
             finally:
                 server.should_exit = True
                 await server_task
@@ -112,7 +146,7 @@ def run_terminal_demo(
             finally:
                 await db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
 
-    async def verify_run(settings):
+    async def verify_run(settings, rag_calls):
         async def authorize_demo(authorization, _action):
             if authorization != "Bearer local-demo":
                 raise HTTPException(401, "Demo token required")
@@ -160,6 +194,15 @@ def run_terminal_demo(
                     investigation_checkpoint_config(request.investigation_id)
                 )
             terminal_reason = saved.checkpoint["channel_values"]["terminal_reason"]
+            if knowledge_tools:
+                assert len(set(rag_calls)) == 2
+                assert (
+                    saved.checkpoint["channel_values"]["tool_calls_count"]
+                    == len(calls) + 2
+                )
+                assert not set(rag_calls).intersection(
+                    e.source.source_id for e in result.evidence
+                )
 
         assert calls, f"Model did not call MCP; status={result.status}"
         assert all(args.project_id == str(request.project_id) for args in calls)
@@ -175,7 +218,7 @@ def run_terminal_demo(
                     "root_cause": result.report.root_cause,
                     "remediation": result.report.remediation,
                     "prevention": result.report.prevention,
-                    "mcp_calls": len(calls),
+                    "mcp_calls": len(calls) + len(rag_calls),
                     "evidence": [
                         {
                             **item.source.model_dump(

@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -12,6 +12,8 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+SourcePath = Annotated[str, Field(pattern=r"^(?:[\w-]+/)*[\w-]+\.py$", max_length=140)]
+
 
 class DeployedSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -21,7 +23,8 @@ class DeployedSource(BaseModel):
     service_id: UUID
     repository: str = Field(pattern=r"^[\w-]+/[\w-]+$", max_length=100)
     ref: str = Field(pattern=r"^[0-9a-f]{40}$")
-    path: str = Field(pattern=r"^(?:[\w-]+/)*[\w-]+\.py$", max_length=140)
+    path: SourcePath
+    related_paths: tuple[SourcePath, ...] = Field(default=(), max_length=15)
 
 
 class Settings(BaseSettings):

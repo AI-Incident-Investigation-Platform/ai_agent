@@ -1,5 +1,6 @@
 from typing import Literal, NotRequired, TypedDict
 
+from ai_agent.agent.replanning import Review
 from ai_agent.domain.models import ExecutionBudget, InvestigationContext
 
 
@@ -21,6 +22,7 @@ class InvestigationState(TypedDict):
     step: NotRequired[int]
     tool_calls_count: NotRequired[int]
     action_history: NotRequired[list[str]]
+    hypothesis_history: NotRequired[list[Review]]
     observations: NotRequired[list[Observation]]
     evidence: NotRequired[list[dict[str, object]]]
     hypotheses: NotRequired[list[dict[str, object]]]

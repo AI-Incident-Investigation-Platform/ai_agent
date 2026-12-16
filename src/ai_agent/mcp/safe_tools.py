@@ -119,7 +119,7 @@ def source_schema(source: DeployedSource) -> type[BaseModel]:
         project_id=(str, ...),
         repository=(Literal[source.repository], ...),
         ref=(Literal[source.ref], ...),
-        path=(Literal[source.path], ...),
+        path=(Literal[source.path, *source.related_paths], ...),
     )
 
 

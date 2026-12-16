@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ai_agent.agent.evidence import safe_source_refs
 from ai_agent.agent.execution import ExecutionControl, RunStopped
+from ai_agent.agent.replanning import open_questions
 from ai_agent.agent.state import InvestigationState
 from ai_agent.application.contracts import AIResultCallback
 from ai_agent.domain.models import Evidence, Hypothesis, RCAReport, TimelineEntry
@@ -357,7 +358,10 @@ async def finalize_investigation(
         )
         prevention = [_clean(item) for item in proposal.prevention] if proposal else []
         chain = []
-        limitations = ["Причина не установлена"]
+        limitations = [
+            "Причина не установлена",
+            *open_questions(state.get("hypothesis_history", [])),
+        ]
         if root:
             limitations = ["Причинно-следственная цепочка не подтверждена"]
             by_id = {item.id: item for item in root_evidence}

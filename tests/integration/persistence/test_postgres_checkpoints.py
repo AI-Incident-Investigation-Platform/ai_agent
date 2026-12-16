@@ -78,12 +78,15 @@ async def resume(investigation_id):
         saved = await flow.aget_state(config)
         assert saved.next == ("decide",)
         assert saved.values["tool_calls_count"] == 1
+        (review,) = saved.values["hypothesis_history"]
+        assert review["evidence_for"] == [saved.values["evidence"][0]["id"]]
         assert saved.values["context"].investigation_id == investigation_id
         final = await flow.ainvoke(None, config, durability="sync")
         assert final["terminal_status"] == "ready_for_finalization"
         assert final["tool_calls_count"] == 1
         assert final["deadline_at"] == saved.values["deadline_at"]
         assert final["evidence"] == saved.values["evidence"]
+        assert final["hypothesis_history"] == saved.values["hypothesis_history"]
         assert executor.calls == 0
 
 

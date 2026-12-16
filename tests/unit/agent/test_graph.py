@@ -435,3 +435,65 @@ def test_model_transport_failure_is_terminal_without_retry():
     assert final["step"] == 1
     assert not executor.calls
     assert "private detail" not in str(final)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "step_limit", "tool_call_limit"])
+def test_open_code_question_survives_interruption(stop):
+    from ai_agent.core.config import DeployedSource
+    from ai_agent.mcp.safe_tools import source_schema
+
+    current = state(max_steps=1 if stop == "step_limit" else 10, max_tool_calls=1)
+    ctx = current["context"]
+    source = DeployedSource(
+        project_id=ctx.project_id,
+        environment_id=ctx.environment_id,
+        service_id=ctx.service_ids[0],
+        repository="shop/api",
+        path="checkout/view.py",
+        related_paths=("checkout/storage.py",),
+        ref="a" * 40,
+    )
+    args = source.model_dump(
+        mode="json", include={"repository", "ref", "path", "project_id"}
+    )
+    check = ActionDecision(
+        kind="action", name="github_get_file", tool_call_id="first", arguments=args
+    )
+    item = {
+        "path": source.path,
+        "repository": source.repository,
+        "ref": source.ref,
+        "content_excerpt": (
+            "from checkout.storage import persist\n"
+            "async def save(db):\n    return await persist(db)"
+        ),
+        "truncated": False,
+    }
+    executor = FakeExecutor(
+        {
+            "status": "ok",
+            "truncated": False,
+            "items": [item],
+            "source_refs": [
+                {
+                    "source_type": "github",
+                    "source_id": f"shop/api/{source.ref}/checkout/view.py#L3",
+                }
+            ],
+        }
+    )
+    flow = build_graph(
+        FakeDecision([check, check]),
+        executor,
+        {"github_get_file": source_schema(source)},
+        is_cancel_requested=lambda _: stop == "cancel" and bool(executor.calls),
+    )
+    final = asyncio.run(flow.ainvoke(current))
+    assert final["terminal_reason"] == (
+        "cancel_requested" if stop == "cancel" else stop
+    )
+    assert len(executor.calls) == 1
+    (review,) = final["hypothesis_history"]
+    assert review["outcome"] == "rejected"
+    assert review["evidence_against"] == [final["evidence"][0]["id"]]
+    assert "checkout/storage.py" in review["question"]

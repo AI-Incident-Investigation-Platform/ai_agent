@@ -199,6 +199,12 @@ def run_terminal_demo(
                     investigation_checkpoint_config(request.investigation_id)
                 )
             terminal_reason = saved.checkpoint["channel_values"]["terminal_reason"]
+            for review in saved.checkpoint["channel_values"].get(
+                "hypothesis_history", []
+            ):
+                if review["outcome"] == "rejected":
+                    print(f"Отклонено · {review['check']} · {review['reason']}")
+                    print(f"Вопрос на шаге {review['step']} · {review['question']}")
             if knowledge_tools:
                 assert len(set(rag_calls)) == 2
                 assert (

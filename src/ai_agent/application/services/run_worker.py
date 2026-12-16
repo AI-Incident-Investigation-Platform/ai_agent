@@ -15,6 +15,7 @@ from ai_agent.core.logging import investigation_id, log_event, timed_event
 from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
 from ai_agent.llm.types import ChatProvider
 from ai_agent.mcp.client import connect_mcp
+from ai_agent.mcp.retrieval import retrieve_hints
 from ai_agent.mcp.safe_tools import SCHEMAS, SafeToolExecutor
 from ai_agent.persistence.checkpoints import (
     CheckpointStorageError,
@@ -134,7 +135,18 @@ class RunWorker:
                         for name, schema in SCHEMAS.items()
                         if name in tools
                     }
-                    knowledge = await load_knowledge(self.settings, state["context"])
+                    if self.settings.rag_source == "mcp":
+                        knowledge = await retrieve_hints(
+                            self.settings,
+                            state,
+                            mcp,
+                            tools,
+                            canceled=lambda: cancel_requested,
+                        )
+                    else:
+                        knowledge = await load_knowledge(
+                            self.settings, state["context"]
+                        )
                     graph = build_graph(
                         ModelDecisions(
                             self.model,

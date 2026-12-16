@@ -2,8 +2,26 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class DeployedSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: UUID
+    environment_id: UUID
+    service_id: UUID
+    repository: str = Field(pattern=r"^[\w-]+/[\w-]+$", max_length=100)
+    ref: str = Field(pattern=r"^[0-9a-f]{40}$")
+    path: str = Field(pattern=r"^(?:[\w-]+/)*[\w-]+\.py$", max_length=140)
 
 
 class Settings(BaseSettings):
@@ -19,6 +37,7 @@ class Settings(BaseSettings):
     llm_action_mode: Literal["native", "json_schema"] = "native"
     mcp_url: AnyHttpUrl | None = None
     mcp_token: SecretStr | None = None
+    deployed_source: DeployedSource | None = None
     mcp_connect_timeout_seconds: float = Field(default=10, gt=0, le=60)
     mcp_call_timeout_seconds: float = Field(default=30, gt=0, le=300)
     mcp_max_result_bytes: int = Field(default=262144, ge=1024, le=1048576)

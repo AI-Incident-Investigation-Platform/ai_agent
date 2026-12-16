@@ -10,26 +10,31 @@ from payment_demo import (
     CODE_ID,
     CODE_URL,
     DEMO_TIME,
+    FILE,
     LOG_ID,
     LOG_MESSAGE,
     METRICS,
+    REPO,
+    REVISION,
     ROOT_CAUSE,
     CompletedDemoModel,
-    DemoCodeArgs,
     DemoMetricsArgs,
     PaymentDemoQwen,
     code_record,
-    collect_demo_evidence,
     metric_points,
     payment_log,
-    verify_demo_cause,
 )
 from terminal_demo import demo_request, run_terminal_demo
 from terminal_demo import tool_result as format_tool_result
 
-from ai_agent.agent import graph
 from ai_agent.application.contracts import AIResultCallback
-from ai_agent.mcp.safe_tools import SCHEMAS, QueryPrometheusArgs, SearchLogsArgs
+from ai_agent.core.config import DeployedSource
+from ai_agent.mcp.safe_tools import (
+    SCHEMAS,
+    QueryPrometheusArgs,
+    SearchLogsArgs,
+    source_schema,
+)
 
 
 @pytest.mark.skipif(
@@ -43,11 +48,14 @@ def test_verified_demo_writes_completed_rca(monkeypatch):
     enable_payment_code_tool(monkeypatch)
     result = run_investigation_demo(completed=True)
     assert "payments/repository.py:42" in result.report.summary
-    assert "идемпотентного повтора" in result.report.root_cause
+    assert "раннем возврате" in result.report.root_cause
     code = next(item for item in result.evidence if item.source.source_type == "github")
     assert str(code.source.url).endswith("/payments/repository.py#L42")
     assert "return existing_payment" in code.excerpt
     assert code.id in result.hypotheses[0].evidence_ids
+    assert len(result.report.causal_chain) == 4
+    assert result.report.causal_chain[0] == code.summary
+    assert "finally" in result.report.remediation[0]
     assert any(
         "payments/repository.py:42" in action for action in result.report.remediation
     )
@@ -77,9 +85,7 @@ def test_live_model_investigates_payment_code(monkeypatch):
 
 
 def enable_payment_code_tool(monkeypatch):
-    monkeypatch.setitem(SCHEMAS, "github_get_file", DemoCodeArgs)
     monkeypatch.setitem(SCHEMAS, "query_prometheus", DemoMetricsArgs)
-    monkeypatch.setattr(graph, "collect_evidence", collect_demo_evidence)
 
 
 def run_investigation_demo(
@@ -92,12 +98,20 @@ def run_investigation_demo(
     request=None,
 ) -> AIResultCallback:
     request = request or demo_request()
+    deployed = DeployedSource(
+        project_id=request.project_id,
+        environment_id=request.environment_id,
+        service_id=request.service_ids[0],
+        repository=REPO,
+        path=FILE,
+        ref=REVISION,
+    )
     calls = []
     tool_result = partial(format_tool_result, observed_at=DEMO_TIME)
 
     async def call_tool(_context, params):
         if completed and params.name == "github_get_file":
-            args = DemoCodeArgs.model_validate(params.arguments)
+            args = source_schema(deployed).model_validate(params.arguments)
             calls.append(args)
             if serve_code:
                 print(
@@ -134,6 +148,12 @@ def run_investigation_demo(
                         "labels": {
                             "project_id": args.project_id,
                             "environment_id": args.environment_id,
+                            "service_id": args.service_ids[0],
+                            **(
+                                {"capacity": "20"}
+                                if args.query_id == "db_pool_checked_out"
+                                else {}
+                            ),
                         },
                         "points": metric_points(args.query_id),
                     }
@@ -144,6 +164,7 @@ def run_investigation_demo(
         calls.append(args)
         record = payment_log()
         if not completed:
+            record["message"] = LOG_MESSAGE
             record = {
                 name: record[name]
                 for name in ("log_id", "timestamp", "service_name", "level", "message")
@@ -156,7 +177,7 @@ def run_investigation_demo(
             print(f"MCP search_logs ({args.query!r}) → совпадений нет", flush=True)
             return tool_result("loki", LOG_ID, "No matching records", [])
         print(
-            f"MCP search_logs → {record['timestamp']} payment-service {LOG_MESSAGE}",
+            f"MCP search_logs → {record['timestamp']} service {record['message']}",
             flush=True,
         )
         if completed:
@@ -185,7 +206,7 @@ def run_investigation_demo(
         calls=calls,
         model_factory=rag_model or factory,
         knowledge_tools=knowledge_tools,
-        verify_hypothesis=verify_demo_cause if completed else None,
+        deployed_source=deployed if completed else None,
     )
     expected_completed = completed and serve_code
     assert result.status == ("completed" if expected_completed else "inconclusive")

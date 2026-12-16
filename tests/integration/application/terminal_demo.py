@@ -21,7 +21,7 @@ from ai_agent.api.app import create_app
 from ai_agent.application.contracts import AIResultCallback, StartAIRequest
 from ai_agent.application.services.run_worker import RunWorker
 from ai_agent.core.config import Settings
-from ai_agent.mcp.safe_tools import SCHEMAS
+from ai_agent.mcp.safe_tools import SCHEMAS, source_schema
 from ai_agent.persistence.checkpoints import (
     connect_checkpointer,
     investigation_checkpoint_config,
@@ -52,6 +52,7 @@ def run_terminal_demo(
     model_factory=None,
     verify_hypothesis=None,
     knowledge_tools=None,
+    deployed_source=None,
 ) -> AIResultCallback:
     dsn = os.getenv("AI_AGENT_TEST_POSTGRES_DSN")
     if not dsn:
@@ -60,11 +61,14 @@ def run_terminal_demo(
 
     async def run():
         rag_calls = []
+        schemas = dict(SCHEMAS)
+        if deployed_source:
+            schemas["github_get_file"] = source_schema(deployed_source)
 
         async def list_tools(_context, _params):
             return types.ListToolsResult(
                 tools=[
-                    types.Tool(name=name, inputSchema=SCHEMAS[name].model_json_schema())
+                    types.Tool(name=name, inputSchema=schemas[name].model_json_schema())
                     for name in tool_names
                 ]
                 + (knowledge_tools.descriptors() if knowledge_tools else [])
@@ -104,6 +108,7 @@ def run_terminal_demo(
             sock.setblocking(False)
             settings = Settings(
                 checkpoint_dsn=dsn,
+                deployed_source=deployed_source,
                 checkpoint_schema=retained_schema or f"ai_live_{uuid4().hex}",
                 llm_action_mode="json_schema",
                 mcp_url=f"http://127.0.0.1:{sock.getsockname()[1]}/mcp",
@@ -216,6 +221,8 @@ def run_terminal_demo(
                     "status": result.status,
                     "summary": result.report.summary,
                     "root_cause": result.report.root_cause,
+                    "causal_chain": result.report.causal_chain,
+                    "limitations": result.report.limitations,
                     "remediation": result.report.remediation,
                     "prevention": result.report.prevention,
                     "mcp_calls": len(calls) + len(rag_calls),

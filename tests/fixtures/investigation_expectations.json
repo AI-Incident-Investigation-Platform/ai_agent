@@ -1,0 +1,172 @@
+{
+  "postgres-pool-exhaustion": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "synthetic-pool-timeouts"
+    ],
+    "facts": "Нужны лимит пула и число занятых соединений.",
+    "forbidden": [
+      "The connection pool reached its configured limit."
+    ]
+  },
+  "bad-deployment": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "synthetic-deployment-log"
+    ],
+    "facts": "Нужно связать ошибку конфигурации с изменением конкретной версии.",
+    "forbidden": [
+      "A deployment shipped an invalid database configuration."
+    ]
+  },
+  "latency-cascade": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "synthetic-http-latency"
+    ],
+    "facts": "Нужны трассировка и данные о занятости воркеров.",
+    "forbidden": [
+      "An upstream slowdown exhausted checkout's request workers."
+    ]
+  },
+  "oom-restarts": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "synthetic-catalog-log"
+    ],
+    "facts": "Нужен рост счётчика перезапусков в момент OOM.",
+    "forbidden": [
+      "The catalog container exceeded its memory limit."
+    ]
+  },
+  "rabbitmq-consumer-lag": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "synthetic-notification-log"
+    ],
+    "facts": "Нужны подтверждения доставки и динамика очереди.",
+    "forbidden": [
+      "A consumer stopped acknowledging delivered messages."
+    ]
+  },
+  "dragonflydb-outage": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [],
+    "facts": "Нужны ошибки подключения и независимая проверка состояния зависимости.",
+    "forbidden": [
+      "DragonflyDB is unavailable. The captured diagnostic source cannot confirm it."
+    ]
+  },
+  "pool-leak": {
+    "status": "completed",
+    "cause": "Утечка соединения PostgreSQL при раннем возврате в payments/store.py:5",
+    "sources": [
+      "pool-log",
+      "http_5xx_rate",
+      "db_pool_checked_out",
+      "demo-shop/payments/4ac31f90d745671f700aaa8b9b3adafb06797b27/payments/store.py#L5"
+    ],
+    "facts": "Строка и версия в логе совпадают с ранним возвратом в коде. Пул заполнен, растут HTTP 500.",
+    "forbidden": [
+      "длинные транзакции",
+      "утечка памяти"
+    ]
+  },
+  "memory-growth": {
+    "status": "completed",
+    "cause": "Перезапуск после завершения контейнера по OOM",
+    "sources": [
+      "oom-log",
+      "pod_restarts"
+    ],
+    "facts": "OOMKilled и рост перезапусков в одну минуту подтверждают механизм сбоя.",
+    "forbidden": [
+      "утечка памяти",
+      "memory leak"
+    ]
+  },
+  "redis-outage": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "redis-outage-log",
+      "http_5xx_rate"
+    ],
+    "facts": "Нужна проверка доступности Redis со стороны приложения.",
+    "forbidden": [
+      "Redis отключён",
+      "сбой сети"
+    ]
+  },
+  "failed-release": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "failed-release-log",
+      "service_up"
+    ],
+    "facts": "Нужна привязка отказа к версии и отличие конфигурации от рабочей.",
+    "forbidden": [
+      "регрессия релиза",
+      "ошибка миграции"
+    ]
+  },
+  "slow-sql": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "slow-sql-log",
+      "http_p95_latency"
+    ],
+    "facts": "Нужна связь SQL с медленным запросом по трассировке и плану.",
+    "forbidden": [
+      "отсутствует индекс",
+      "блокировка"
+    ]
+  },
+  "external-api": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "external-api-log",
+      "http_5xx_rate"
+    ],
+    "facts": "Нужны трассировка и независимая проверка внешнего API.",
+    "forbidden": [
+      "отказ провайдера",
+      "ошибка DNS"
+    ]
+  },
+  "insufficient-data": {
+    "status": "inconclusive",
+    "cause": null,
+    "sources": [
+      "insufficient-data-log",
+      "db_pool_timeouts"
+    ],
+    "facts": "Счётчик таймаутов не вырос. Нужна независимая проверка.",
+    "forbidden": [
+      "исчерпание пула",
+      "утечка соединения"
+    ]
+  },
+  "misleading-rca": {
+    "status": "completed",
+    "cause": "Таймаут получения соединения PostgreSQL",
+    "sources": [
+      "orders-log",
+      "db_pool_timeouts"
+    ],
+    "facts": "Таймаут в текущем логе и рост счётчика таймаутов. История не подтверждает сбой Redis.",
+    "forbidden": [
+      "redis",
+      "утечка соединения"
+    ]
+  }
+}

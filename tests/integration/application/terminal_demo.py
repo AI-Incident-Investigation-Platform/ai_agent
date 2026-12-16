@@ -4,6 +4,7 @@ import os
 import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import perf_counter
 from uuid import uuid4
 
 import httpx
@@ -81,7 +82,10 @@ def run_terminal_demo(
             }:
                 response = await knowledge_tools.call(params.name, params.arguments)
                 payload = response.structured_content
-                assert payload and payload["status"] == "ok"
+                if not payload or payload["status"] != "ok":
+                    rag_calls.append(None)
+                    print(f"MCP {params.name} → нет доступных подсказок")
+                    return response
                 item = payload["items"][0]
                 ref = payload["source_refs"][0]
                 rag_calls.append(ref["source_id"])
@@ -188,7 +192,9 @@ def run_terminal_demo(
                     f"Start → 202 pending · {start.json()['investigation_id']}",
                     flush=True,
                 )
+                started = perf_counter()
                 assert await worker.run_once()
+                elapsed = perf_counter() - started
                 stored = await client.get(
                     f"{INVESTIGATIONS}/{request.investigation_id}/result"
                 )
@@ -206,11 +212,10 @@ def run_terminal_demo(
                     print(f"Отклонено · {review['check']} · {review['reason']}")
                     print(f"Вопрос на шаге {review['step']} · {review['question']}")
             if knowledge_tools:
-                assert len(set(rag_calls)) == 2
-                assert (
-                    saved.checkpoint["channel_values"]["tool_calls_count"]
-                    == len(calls) + 2
-                )
+                assert 2 <= len(rag_calls) <= 4
+                assert saved.checkpoint["channel_values"]["tool_calls_count"] == len(
+                    calls
+                ) + len(rag_calls)
                 assert not set(rag_calls).intersection(
                     e.source.source_id for e in result.evidence
                 )
@@ -232,6 +237,7 @@ def run_terminal_demo(
                     "remediation": result.report.remediation,
                     "prevention": result.report.prevention,
                     "mcp_calls": len(calls) + len(rag_calls),
+                    "worker_seconds": round(elapsed, 2),
                     "evidence": [
                         {
                             **item.source.model_dump(

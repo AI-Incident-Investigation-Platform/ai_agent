@@ -325,6 +325,13 @@ def build_graph(
                     "error": {"code": "tool_error", "message": "Tool execution failed"},
                 }
             observation = normalize_result(action, result, state["context"])
+            if (
+                action["name"]
+                in {"inspect_workspace", "github_search_code", "github_get_file"}
+                and observation["status"] in {"ok", "partial"}
+                and result.get("diagnostic")
+            ):
+                observation["diagnostic"] = result["diagnostic"]
             event["outcome"] = observation["status"]
         observation.update(
             duration_ms=round(event["duration_ms"]),

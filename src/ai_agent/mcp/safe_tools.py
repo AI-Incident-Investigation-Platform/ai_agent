@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from collections.abc import Mapping
@@ -8,7 +9,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
-from ai_agent.core.config import DeployedSource
+from ai_agent.agent.source_inspection import inspect_source
+from ai_agent.agent.workspace import inspect_workspace
+from ai_agent.core.config import DeployedSource, SourcePath, valid_source_path
 from ai_agent.domain.models import InvestigationContext
 from ai_agent.mcp.client import MCPClientError, ToolResult
 
@@ -122,6 +125,33 @@ def _valid_url(url: object) -> bool:
     )
 
 
+class WorkspaceArgs(_Args):
+    project_id: str
+    path: SourcePath | None = Field(
+        default=None, description="Relative file or null for project configuration scan"
+    )
+
+
+class CodeSearchArgs(_Args):
+    project_id: str
+    query: str = Field(
+        pattern=r"^[a-zA-Z_][a-zA-Z0-9_.-]{1,79}$",
+        description="Symbol or configuration key",
+    )
+    limit: int = Field(default=10, ge=1, le=30, strict=True)
+
+
+def _diagnostic(data: dict, status: str = "ok", truncated: bool = False) -> dict:
+    return {
+        "status": status,
+        "items": [],
+        "source_refs": [],
+        "truncated": truncated,
+        "diagnostic": data,
+        "summary": "Source inspection",
+    }
+
+
 def source_schema(source: DeployedSource) -> type[BaseModel]:
     return create_model(
         "DeployedFile",
@@ -129,7 +159,10 @@ def source_schema(source: DeployedSource) -> type[BaseModel]:
         project_id=(str, ...),
         repository=(Literal[source.repository], ...),
         ref=(Literal[source.ref], ...),
-        path=(Literal[source.path, *source.related_paths], ...),
+        path=(
+            Literal[source.path, *source.related_paths] if source.path else SourcePath,
+            ...,
+        ),
     )
 
 
@@ -151,7 +184,13 @@ class SafeToolExecutor:
             and source.environment_id == context.environment_id
             and context.service_ids == [source.service_id]
         ):
-            self.schemas["github_get_file"] = source_schema(source)
+            self._source = source
+            if source.repository:
+                self.schemas["github_get_file"] = source_schema(source)
+                if source.path is None:
+                    self.schemas["github_search_code"] = CodeSearchArgs
+            if source.workspace:
+                self.schemas["inspect_workspace"] = WorkspaceArgs
 
     async def execute(
         self, name: str, arguments: dict[str, object]
@@ -194,6 +233,13 @@ class SafeToolExecutor:
                     raise ToolRejected("Time window is outside investigation scope")
         except (ValidationError, ValueError, TypeError) as exc:
             raise ToolRejected("Invalid or out-of-scope tool arguments") from exc
+        if name == "inspect_workspace":
+            report = await asyncio.to_thread(
+                inspect_workspace, self._source.workspace, data["path"]
+            )
+            return _diagnostic(
+                report, "ok" if report["scanned"] else "empty", report["truncated"]
+            )
         try:
             result = await self._transport.call(name, data)
         except MCPClientError:
@@ -208,6 +254,62 @@ class SafeToolExecutor:
                     "message": "Diagnostic source unavailable",
                 },
             }
+        if name == "github_search_code":
+            paths = (
+                list(
+                    dict.fromkeys(
+                        item["path"]
+                        for item in result.items[: data["limit"]]
+                        if item.get("repository") == self._source.repository
+                        and item.get("ref", self._source.ref) == self._source.ref
+                        and isinstance(item.get("path"), str)
+                        and valid_source_path(item["path"])
+                    )
+                )
+                if result.status in {"ok", "partial"} and not result.error
+                else []
+            )
+            return _diagnostic(
+                {"matches": paths},
+                result.status if paths or result.status == "error" else "empty",
+                result.truncated,
+            )
+        if name == "github_get_file":
+            if (
+                result.status != "ok"
+                or result.error
+                or result.truncated
+                or len(result.items) != 1
+            ):
+                return _diagnostic(
+                    {},
+                    "empty" if result.status == "empty" else "error",
+                    result.truncated,
+                )
+            item = result.items[0]
+            text = item.get("content_excerpt")
+            if (
+                any(item.get(k) != data[k] for k in ("path", "repository", "ref"))
+                or item.get("truncated") is not False
+                or not isinstance(text, str)
+                or len(text.encode()) > 100000
+                or "\x00" in text
+            ):
+                raise ToolRejected("Incomplete or mismatched source")
+            facts = inspect_source(data["path"], text)
+            diagnostic = {
+                "path": data["path"],
+                **{k: v[:32] for k, v in facts.items() if v},
+            }
+            if any(len(v) > 32 for v in facts.values()):
+                diagnostic["limited"] = True
+            if (
+                not data["path"].endswith(".py")
+                or data["path"].split("/")[-1].startswith(".env")
+                or _SECRET.search(text)
+                or _EMAIL.search(text)
+            ):
+                return _diagnostic(diagnostic)
         refs = []
         for source in result.source_refs[:100]:
             if not _valid_url(source.url):
@@ -248,22 +350,29 @@ class SafeToolExecutor:
             ):
                 truncated = True
             if name == "github_get_file":
-                content = item.get("content_excerpt")
-                if (
-                    not isinstance(content, str)
-                    or len(content) > 500
-                    or _safe_value(item) != item
-                ):
-                    raise ToolRejected("Incomplete or sensitive source")
-            cleaned = _safe_value(item)
+                cleaned = {
+                    k: item[k]
+                    for k in (
+                        "path",
+                        "repository",
+                        "ref",
+                        "content_excerpt",
+                        "truncated",
+                    )
+                }
+            else:
+                cleaned = _safe_value(item)
             size = len(json.dumps(cleaned, ensure_ascii=False).encode("utf-8"))
-            if item_bytes + size > 65536:
+            if name != "github_get_file" and item_bytes + size > 65536:
                 break
             items.append(cleaned)
             item_bytes += size
         return {
             "status": result.status,
-            "summary": _clean(result.summary),
+            "summary": "Source inspection"
+            if name == "github_get_file"
+            else _clean(result.summary),
+            **({"diagnostic": diagnostic} if name == "github_get_file" else {}),
             "source_refs": refs,
             "items": items,
             "truncated": truncated or len(items) < len(result.items),

@@ -191,7 +191,7 @@ def code_evidence(
     ):
         return None
     content = item["content_excerpt"]
-    if len(content) > 500:
+    if not args["path"].endswith(".py") or len(content.encode()) > 100000:
         return None
     try:
         tree = ast.parse(content)

@@ -71,6 +71,20 @@ class ModelDecisions:
             if knowledge or KNOWLEDGE_TOOLS.keys() & schemas.keys()
             else ""
         )
+        code = schemas.get("github_get_file")
+        self.source_fields = code.model_json_schema()["properties"] if code else {}
+        paths = self.source_fields.get("path", {})
+        self.dynamic_paths = (
+            bool(paths) and "enum" not in paths and "const" not in paths
+        )
+        self.allowed_paths = paths.get("enum", [paths.get("const")])
+        if self.dynamic_paths or "inspect_workspace" in schemas:
+            self.guidance += (
+                " Check relevant source files and configuration. Search by symbol, "
+                "then read matching paths and follow relevant imports. Workspace and "
+                "repository configuration are hints, not proof of runtime values. "
+                "Never request or reproduce secret values."
+            )
         self.model = model
         self.mode = mode
         self.schemas = schemas
@@ -118,10 +132,69 @@ class ModelDecisions:
             finish = FinishDecision.model_json_schema()
             self.response_schema = {"oneOf": [*choices, finish]} if choices else finish
 
+    def _source_check(
+        self, state: InvestigationState, project: str
+    ) -> ActionDecision | None:
+        remaining = min(
+            state["budget"].max_tool_calls - state["tool_calls_count"],
+            state["budget"].max_steps - state["step"],
+        )
+        if remaining <= 1:
+            return None
+        if "inspect_workspace" in self.schemas and not any(
+            item["tool_name"] == "inspect_workspace" for item in state["observations"]
+        ):
+            return ActionDecision(
+                kind="action",
+                name="inspect_workspace",
+                tool_call_id=f"workspace-{state['step']}",
+                arguments={"project_id": project, "path": None},
+            )
+        if not self.dynamic_paths or remaining <= 3:
+            return None
+        if not any(
+            item.get("source", {}).get("metadata", {}).get("diagnostic_fact")
+            == "failed_release"
+            for item in state["evidence"]
+        ):
+            return None
+        checked = {r["target"] for r in state.get("hypothesis_history", [])}
+        for path in (".env.example", ".env"):
+            if path not in checked:
+                return ActionDecision(
+                    kind="action",
+                    name="github_get_file",
+                    tool_call_id=f"config-{state['step']}",
+                    arguments={
+                        "project_id": project,
+                        "path": path,
+                        "repository": self.source_fields["repository"]["const"],
+                        "ref": self.source_fields["ref"]["const"],
+                    },
+                )
+        return None
+
+    def _unread_imports(self, state: InvestigationState) -> list[str]:
+        history = state["hypothesis_history"]
+        checked = {r["target"] for r in history}
+        candidates = [r["follow_up"] for r in history if r["follow_up"]]
+        if self.dynamic_paths:
+            for obs in reversed(state["observations"]):
+                if obs["tool_name"] == "github_get_file":
+                    candidates.extend(obs.get("diagnostic", {}).get("imports", []))
+        return [
+            path
+            for path in dict.fromkeys(candidates)
+            if path not in checked
+            and (self.dynamic_paths or path in self.allowed_paths)
+        ][:8]
+
     async def decide(
         self, state: InvestigationState
     ) -> ActionDecision | FinishDecision:
         context = state["context"].model_dump(mode="json", by_alias=True)
+        if check := self._source_check(state, context["project_id"]):
+            return check
         payload = {
             "scope": context,
             "observations": state["observations"][-6:],
@@ -138,17 +211,8 @@ class ModelDecisions:
                 for review in history[-4:]
             ]
             payload["open_questions"] = open_questions(history)
-            if code := self.schemas.get("github_get_file"):
-                paths = code.model_json_schema()["properties"]["path"]
-                allowed = paths.get("enum", [paths.get("const")])
-                checked = {r["target"] for r in history}
-                payload["unread_imports"] = [
-                    r["follow_up"]
-                    for r in history
-                    if r["follow_up"]
-                    and r["follow_up"] in allowed
-                    and r["follow_up"] not in checked
-                ]
+            if self.source_fields:
+                payload["unread_imports"] = self._unread_imports(state)
         checked_tools = {o["tool_name"] for o in state["observations"]}
         available = self.schemas.keys() - checked_tools
         for record in reversed(state["evidence"]):

@@ -135,6 +135,7 @@ class RunWorker:
             ):
                 async with self.open_mcp(self.settings) as mcp:
                     tools = {item.name for item in await mcp.discover()}
+                    tools.add("inspect_workspace")
                     executor = SafeToolExecutor(
                         state["context"], mcp, self.settings.deployed_source
                     )

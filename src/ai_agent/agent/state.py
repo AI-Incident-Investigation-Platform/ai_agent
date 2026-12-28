@@ -12,6 +12,7 @@ class Observation(TypedDict):
     source_refs: list[dict[str, object]]
     truncated: bool
     error_code: str | None
+    diagnostic: NotRequired[dict]
     duration_ms: NotRequired[int]
     step: NotRequired[int]
     tool_calls_count: NotRequired[int]

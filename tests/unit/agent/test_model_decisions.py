@@ -138,3 +138,40 @@ def test_native_search_replans_after_repeated_query(query):
     assert asyncio.run(decisions.decide(state)).kind == "finish"
     assert len(calls) == 2
     assert calls[0] == ["search_docs"]
+
+
+def test_release_follow_up_reconsiders_finish_and_binds_service():
+    from ai_agent.mcp.safe_tools import RecentDeploymentsArgs
+
+    state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
+    state["evidence"] = [
+        {
+            "id": "log",
+            "summary": "Startup failed",
+            "source": {"metadata": {"diagnostic_fact": "failed_release"}},
+        }
+    ]
+    state["observations"] = [{"tool_name": "search_logs"}]
+    tool = "get_recent_deployments"
+
+    class Model:
+        async def chat(self, messages, *, response_schema=None):
+            data = json.loads(messages[-1].content)
+            if "reconsider" not in data:
+                return ChatCompletion('{"kind":"finish","reason":"done"}')
+            assert data["unverified_source"] == {
+                "name": tool,
+                "arguments": {"limit": 1},
+            }
+            return ChatCompletion(
+                json.dumps({"kind": "action", **data["unverified_source"]})
+            )
+
+    decisions = ModelDecisions(
+        Model(), {tool: RecentDeploymentsArgs}, mode="json_schema"
+    )
+    action = asyncio.run(decisions.decide(state))
+    assert action.name == tool
+    assert action.arguments["service_id"] == str(state["context"].service_ids[0])
+    state["observations"].append({"tool_name": tool})
+    assert asyncio.run(decisions.decide(state)).kind == "finish"

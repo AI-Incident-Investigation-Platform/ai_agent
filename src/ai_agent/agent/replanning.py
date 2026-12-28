@@ -53,6 +53,8 @@ def review_step(step: int, action: dict, new: list[dict]) -> Review:
             review.update(
                 check="Заполнение пула до лимита"
                 if fact == "db_pool_checked_out"
+                else "Падение доступности сервиса"
+                if fact == "service_up"
                 else f"Рост показателя {fact}",
                 outcome="rejected",
                 reason=record["summary"],

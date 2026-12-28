@@ -14,6 +14,7 @@ from ai_agent.agent.evidence import safe_source_refs
 from ai_agent.agent.execution import ExecutionControl, RunStopped
 from ai_agent.agent.replanning import open_questions
 from ai_agent.agent.state import InvestigationState
+from ai_agent.agent.verification import is_verified_cause
 from ai_agent.application.contracts import AIResultCallback
 from ai_agent.domain.models import Evidence, Hypothesis, RCAReport, TimelineEntry
 from ai_agent.llm.types import ChatMessage, ChatProvider
@@ -377,10 +378,7 @@ async def finalize_investigation(
                     "занятых соединений возвращается к исходному значению."
                 ]
                 limitations = ["Исправление требует проверки на повторном запросе."]
-            elif root.id in {
-                uuid5(context.investigation_id, "db_pool_timeouts"),
-                uuid5(context.investigation_id, "pod_restarts"),
-            }:
+            elif is_verified_cause(context, root):
                 chain = [by_id[ref].summary for ref in root.evidence_ids]
                 limitations = ["Подтверждена только непосредственная причина сбоя."]
         report = RCAReport(

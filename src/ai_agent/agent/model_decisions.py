@@ -17,6 +17,7 @@ _SCOPE_FIELDS = frozenset(
         "project_id",
         "environment_id",
         "service_ids",
+        "service_id",
         "from",
         "to",
         "incident_id",
@@ -127,12 +128,36 @@ class ModelDecisions:
                     and r["follow_up"] in allowed
                     and r["follow_up"] not in checked
                 ]
+        checked_tools = {o["tool_name"] for o in state["observations"]}
+        available = self.schemas.keys() - checked_tools
+        for record in reversed(state["evidence"]):
+            meta = record.get("source", {}).get("metadata", {})
+            if (
+                "get_recent_deployments" in available
+                and meta.get("diagnostic_fact") == "failed_release"
+            ):
+                payload["unverified_source"] = {
+                    "name": "get_recent_deployments",
+                    "arguments": {"limit": 1},
+                }
+                break
+            if "get_trace" in available and meta.get("trace_id"):
+                payload["unverified_source"] = {
+                    "name": "get_trace",
+                    "arguments": {"trace_id": meta["trace_id"]},
+                }
+                break
         allow_search = bool(
             self.schemas.keys() & KNOWLEDGE_TOOLS.keys()
         ) and can_refine(state)
         for attempt in range(2):
             decision = await self._select(state, payload, context, allow_search)
             if isinstance(decision, FinishDecision):
+                if attempt == 0 and payload.get("unverified_source"):
+                    payload["reconsider"] = (
+                        "Check the unresolved source before finishing."
+                    )
+                    continue
                 if attempt == 0 and payload.get("unread_imports"):
                     payload["reconsider"] = (
                         "Review the unresolved import before finishing."
@@ -242,6 +267,11 @@ class ModelDecisions:
                 "github_get_file for a relevant path in unread_imports. "
                 "Do not repeat a previous check."
             )
+        if payload.get("unverified_source"):
+            instruction += (
+                " A log needs independent verification. Prefer the operation in "
+                "unverified_source with its exact arguments before concluding."
+            )
         catalog = self.catalog
         schema = self.response_schema
         if allow_search:
@@ -278,6 +308,10 @@ class ModelDecisions:
                 if _SCOPE_FIELDS.intersection(action.arguments):
                     raise ValueError("Action included scope arguments")
                 scope = context | context["window"]
+                if "service_id" in scoped:
+                    if len(context["service_ids"]) != 1:
+                        raise ValueError("Ambiguous service")
+                    scope["service_id"] = context["service_ids"][0]
                 selected = ActionDecision(
                     kind="action",
                     tool_call_id=f"step-{state['step']}",

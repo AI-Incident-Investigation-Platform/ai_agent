@@ -56,6 +56,15 @@ class QueryPrometheusArgs(_Args):
     max_series: int = Field(ge=1, le=50, strict=True)
 
 
+class RecentDeploymentsArgs(_Args):
+    project_id: str
+    environment_id: str
+    service_id: str
+    from_: datetime = Field(alias="from")
+    to: datetime
+    limit: int = Field(default=1, ge=1, le=50, strict=True)
+
+
 class GetTraceArgs(_Args):
     project_id: str
     environment_id: str
@@ -67,6 +76,7 @@ SCHEMAS: dict[str, type[_Args]] = {
     "search_logs": SearchLogsArgs,
     "query_prometheus": QueryPrometheusArgs,
     "get_trace": GetTraceArgs,
+    "get_recent_deployments": RecentDeploymentsArgs,
 }
 
 _SECRET = re.compile(
@@ -133,6 +143,8 @@ class SafeToolExecutor:
         self._context = context
         self._transport = transport
         self.schemas = dict(SCHEMAS)
+        if len(context.service_ids) != 1:
+            self.schemas.pop("get_recent_deployments")
         if (
             source
             and source.project_id == context.project_id
@@ -159,6 +171,11 @@ class SafeToolExecutor:
             ):
                 if key in data and UUID(data[key]) != expected:
                     raise ToolRejected("Action is outside investigation scope")
+            if (
+                "service_id" in data
+                and UUID(data["service_id"]) not in context.service_ids
+            ):
+                raise ToolRejected("Service outside investigation scope")
             for service_id in data.get("service_ids", []):
                 if UUID(service_id) not in context.service_ids:
                     raise ToolRejected("Service is outside investigation scope")

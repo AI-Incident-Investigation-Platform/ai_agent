@@ -331,3 +331,21 @@ def test_locally_shortened_metric_series_is_marked_truncated():
     result, _ = run("query_prometheus", args, payload)
     assert result["truncated"]
     assert len(result["items"][0]["points"]) == 100
+
+
+def test_deployments_are_bound_to_service_and_window():
+    scope = context()
+    args = {
+        **base_args(),
+        "service_id": str(scope.service_ids[0]),
+        **scope.window.model_dump(mode="json", by_alias=True),
+    }
+    _, calls = run("get_recent_deployments", args)
+    assert calls == [("get_recent_deployments", {**args, "limit": 1})]
+    for changes in (
+        {"service_id": str(scope.project_id)},
+        {"limit": 51},
+        {"from": "2020-01-01T00:00:00Z"},
+    ):
+        with pytest.raises(ToolRejected):
+            run("get_recent_deployments", args | changes)

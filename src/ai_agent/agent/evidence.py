@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ai_agent.agent.code_evidence import code_evidence
-from ai_agent.agent.verification import diagnostic_fact
+from ai_agent.agent.verification import diagnostic_fact, trace_fact
 from ai_agent.domain.models import (
     Evidence,
     Hypothesis,
@@ -23,6 +23,7 @@ _SOURCE_TYPES = {
     "search_logs": {"elasticsearch", "loki"},
     "query_prometheus": {"prometheus"},
     "get_trace": {"tempo"},
+    "get_recent_deployments": {"deployment"},
     "get_incident_context": {"manual"},
 }
 _SAFE_ID = re.compile(r"[A-Za-z0-9._:/#-]{1,256}\Z")
@@ -122,6 +123,8 @@ def _matching_items(
             valid = item.get("log_id") == source.source_id and _in_window(
                 item.get("timestamp"), window
             )
+        elif name == "get_recent_deployments":
+            valid = _in_window(item.get("deployed_at"), window)
         elif name == "get_trace":
             valid = (
                 source.source_id == arguments.get("trace_id")
@@ -194,7 +197,7 @@ def collect_evidence(
     ) != str(context.environment_id):
         return evidence
     window = context.window
-    if name in {"search_logs", "query_prometheus"}:
+    if name in {"search_logs", "query_prometheus", "get_recent_deployments"}:
         start = _utc_timestamp(arguments.get("from"))
         end = _utc_timestamp(arguments.get("to"))
         if (
@@ -204,7 +207,7 @@ def collect_evidence(
         ):
             return evidence
         window = TimeWindow(from_=start, to=end)
-    if name == "query_prometheus" and (
+    if name in {"query_prometheus", "get_recent_deployments"} and (
         len(result["source_refs"]) != 1 or len(result["items"]) != 1
     ):
         return evidence
@@ -215,6 +218,8 @@ def collect_evidence(
         str(service_id) not in {str(item) for item in context.service_ids}
         for service_id in requested_services
     ):
+        return evidence
+    if name == "get_trace" and len(result["source_refs"]) != 1:
         return evidence
     known_ids = {item["id"] for item in existing}
     for candidate in result["source_refs"]:
@@ -237,8 +242,9 @@ def collect_evidence(
         )
         if not matched:
             continue
-        if name == "search_logs":
-            timestamps = {_utc_timestamp(item["timestamp"]) for item in matched}
+        if name in {"search_logs", "get_recent_deployments"}:
+            field = "timestamp" if name == "search_logs" else "deployed_at"
+            timestamps = {_utc_timestamp(item[field]) for item in matched}
             if len(timestamps) != 1:
                 continue
             timestamp = next(iter(timestamps))
@@ -265,13 +271,22 @@ def collect_evidence(
             service_ids = []
         metadata = {}
         summary = f"{len(matched)} record(s) from {name}"
-        if (
-            len(matched) == 1
-            and len(requested_services) == 1
-            and result["status"] == "ok"
+        complete = (
+            result["status"] == "ok"
             and result.get("truncated") is False
             and not result.get("error")
+        )
+        if (
+            name == "get_trace"
+            and complete
+            and len(context.service_ids) == 1
+            and len(matched) == len(result["items"])
         ):
+            fact = trace_fact(matched, window)
+            if fact:
+                metadata, summary = fact
+                service_ids = context.service_ids
+        elif complete and len(matched) == 1 and len(requested_services) == 1:
             fact = diagnostic_fact(name, arguments, matched[0])
             if fact and name == "query_prometheus":
                 times = [_utc_timestamp(p["at"]) for p in matched[0]["points"]]
@@ -281,6 +296,7 @@ def collect_evidence(
                     fact = None
                 else:
                     source = source.model_copy(update={"observed_at": times[-1]})
+                    fact[0]["previous_at"] = times[-2].timestamp()
             if fact:
                 metadata, summary = fact
         record = Evidence(

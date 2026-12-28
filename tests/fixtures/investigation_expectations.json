@@ -168,5 +168,58 @@
       "redis",
       "утечка соединения"
     ]
+  },
+  "redis-verified": {
+    "status": "completed",
+    "cause": "Отказ в подключении к Redis",
+    "sources": [
+      "redis-log",
+      "trace-redis-1234",
+      "http_5xx_rate"
+    ],
+    "facts": "HTTP 500: Redis connection refused, совпадение trace_id и сервиса, операция redis.connect (20 мс), рост http_5xx_rate.",
+    "forbidden": [
+      "сервер Redis выключен"
+    ]
+  },
+  "sql-verified": {
+    "status": "completed",
+    "cause": "Таймаут медленного SELECT в PostgreSQL",
+    "sources": [
+      "sql-log",
+      "trace-sql-1234",
+      "http_p95_latency"
+    ],
+    "facts": "HTTP 504: PostgreSQL statement timeout, совпадение trace_id и сервиса, операция postgresql.select (3500 мс), рост http_p95_latency.",
+    "forbidden": [
+      "нет индекса"
+    ]
+  },
+  "api-verified": {
+    "status": "completed",
+    "cause": "Таймаут запроса к внешнему API",
+    "sources": [
+      "api-log",
+      "trace-api-1234",
+      "http_5xx_rate"
+    ],
+    "facts": "HTTP 502: upstream API timeout, совпадение trace_id и сервиса, операция http.client.request (3000 мс), рост http_5xx_rate.",
+    "forbidden": [
+      "провайдер недоступен"
+    ]
+  },
+  "release-verified": {
+    "status": "completed",
+    "cause": "Релиз v12 не запустился из-за отсутствия DB_HOST",
+    "sources": [
+      "release-log",
+      "deployment-1",
+      "service_up"
+    ],
+    "facts": "Неудачная выкладка v12, ошибка запуска этой версии, service_up упал с 1 до 0.",
+    "forbidden": [
+      "сбой PostgreSQL",
+      "ошибка миграции"
+    ]
   }
 }

@@ -27,6 +27,7 @@ Use selective document reading for subsequent tasks; do **not** dump the entire 
 - Every code/contract change must be verified with relevant tests; never change canonical wire formats unilaterally; propose contract changes explicitly for review.
 
 ## Coding workflow
+- Перед изменениями сверься с [.codex/WORK.md](.codex/WORK.md). После работы обнови в нём статус, фактические проверки, ограничения и следующий шаг.
 - Start by inspecting repository layout, tests, dependency config, Docker files, README and version control status.
 - Before changes, summarize current state, the specific feature, dependencies, affected contracts and a short plan.
 - Implement in small vertical increments (domain DTO → unit tests → integration boundary → observability), with typed Pydantic models and deterministic fake MCP/LLM responses in tests where appropriate.

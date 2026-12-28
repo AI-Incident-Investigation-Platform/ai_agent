@@ -1,5 +1,6 @@
 import asyncio
 import json
+import multiprocessing
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,7 +13,7 @@ from psycopg import AsyncConnection, sql
 from psycopg.types.json import Jsonb
 
 from ai_agent.api.app import create_app
-from ai_agent.application.contracts import InvestigationEvent
+from ai_agent.application.contracts import InvestigationEvent, StartAIRequest
 from ai_agent.application.delivery import DeliveryOutcome
 from ai_agent.application.services.run_worker import RunWorker
 from ai_agent.core.config import Settings
@@ -94,6 +95,76 @@ class DemoMCP:
         )
 
 
+def crash_during_tool(settings):
+    class InterruptedMCP(DemoMCP):
+        async def call(self, name, arguments):
+            assert name == "search_logs"
+            os._exit(73)
+
+    @asynccontextmanager
+    async def connect(_):
+        yield InterruptedMCP()
+
+    asyncio.run(RunWorker(settings, model=DemoModel(), open_mcp=connect).run_once())
+
+
+async def verify_process_restart(settings):
+    run = StartAIRequest.model_validate_json(EXAMPLE.read_bytes()).model_copy(
+        update={"investigation_id": uuid4()}
+    )
+    mcp = DemoMCP()
+
+    @asynccontextmanager
+    async def connect(_):
+        yield mcp
+
+    class ResumeModel(DemoModel):
+        async def chat(self, messages, *, tools=None):
+            if tools:
+                assert json.loads(messages[-1].content)["observations"], (
+                    "Repeated decision"
+                )
+            return await super().chat(messages, tools=tools)
+
+    worker = RunWorker(settings, model=ResumeModel(), open_mcp=connect)
+    registry = worker.registry
+    await registry.register(run, str(run.investigation_id))
+    child = multiprocessing.get_context("spawn").Process(
+        target=crash_during_tool, args=(settings,)
+    )
+    child.start()
+    try:
+        await asyncio.to_thread(child.join, 15)
+        assert child.exitcode == 73
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join()
+    before = await registry.read(run.investigation_id)
+    assert before["status"] == "running"
+    assert await worker.run_once()
+    after = await registry.read(run.investigation_id)
+    assert after["status"] == "inconclusive"
+    assert len(after["result"]["evidence"]) == 1
+    assert after["started_at"] == before["started_at"]
+    assert after["deadline_at"] == before["deadline_at"]
+    assert mcp.calls == 1
+    assert not await worker.run_once()
+    async with connect_storage(settings) as db:
+        cursor = await db.execute(
+            """SELECT event_key FROM ai_callback_outbox
+                   WHERE run_id = %s ORDER BY sequence""",
+            (run.investigation_id,),
+        )
+        assert [r["event_key"] for r in await cursor.fetchall()] == [
+            "pending",
+            "started",
+            "progress:1",
+            "terminal",
+            "result",
+        ]
+
+
 def test_incidents_protocol_and_durable_worker(caplog):
     dsn = os.getenv("AI_AGENT_TEST_POSTGRES_DSN")
     if not dsn:
@@ -115,6 +186,7 @@ def test_incidents_protocol_and_durable_worker(caplog):
                 await migrate_checkpoints(settings)
                 await migrate_runs(settings)
                 await verify_run()
+                await verify_process_restart(settings)
                 await verify_legacy_result()
             finally:
                 await admin.execute(
@@ -365,10 +437,10 @@ def test_incidents_protocol_and_durable_worker(caplog):
                     await running
             assert await worker().run_once()
             recovered = await client.get(f"{PATH}/{abandoned_id}/result")
-            assert recovered.json()["status"] == "failed"
+            assert recovered.json()["status"] == "inconclusive"
             assert len(recovered.json()["evidence"]) == 1
             assert mcp.calls == 2
-            print("Потеря воркера → failed, сохранённое Evidence доступно")
+            print("Воркер продолжил расследование без повторного вызова MCP")
 
             active_id = str(uuid4())
             active = {**body, "investigation_id": active_id}

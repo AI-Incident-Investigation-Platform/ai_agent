@@ -125,7 +125,7 @@ class RunWorker:
                 except TimeoutError:
                     pass
 
-        async def investigate(saver):
+        async def investigate(saver, *, resume: bool):
             async with asyncio.timeout(
                 max(0, state["deadline_at"] - datetime.now(UTC).timestamp())
             ):
@@ -144,7 +144,10 @@ class RunWorker:
                         search = KnowledgeSearch(
                             self.settings, state["context"], mcp, tools
                         )
-                        await search.preload(state, canceled=lambda: cancel_requested)
+                        if not resume:
+                            await search.preload(
+                                state, canceled=lambda: cancel_requested
+                            )
                         knowledge = search.hints
                         schemas.update(search.schemas)
                     else:
@@ -168,7 +171,10 @@ class RunWorker:
                     current = state
                     published = 0
                     async for current in graph.astream(
-                        state, config, durability="sync", stream_mode="values"
+                        None if resume else state,
+                        config,
+                        durability="sync",
+                        stream_mode="values",
                     ):
                         if len(current.get("observations", [])) <= published:
                             continue
@@ -185,21 +191,32 @@ class RunWorker:
                     return current
 
         async with connect_checkpointer(self.settings) as saver:
-            if abandoned:
-                saved = await saver.aget_tuple(config)
-                if saved is not None:
-                    state.update(saved.checkpoint["channel_values"])
-                if not state.get("terminal_status"):
+            saved = await saver.aget_tuple(config) if abandoned else None
+            if saved is not None:
+                values = saved.checkpoint["channel_values"]
+                if any(
+                    values.get(key, state[key]) != state[key]
+                    for key in ("investigation_id", "context", "deadline_at", "budget")
+                ):
                     stop = "failed"
+                else:
+                    state.update(values)
             if cancel_requested:
                 stop = "canceled"
             elif datetime.now(UTC).timestamp() >= state["deadline_at"]:
                 stop = "timed_out"
-            if not abandoned and stop is None:
+            if stop is None and not state.get("terminal_status"):
+                if saved is not None:
+                    log_event(
+                        logger,
+                        "investigation.resuming",
+                        step=state["step"],
+                        tool_calls_count=state["tool_calls_count"],
+                    )
                 async with asyncio.TaskGroup() as group:
                     group.create_task(monitor())
                     try:
-                        state = await investigate(saver)
+                        state = await investigate(saver, resume=saved is not None)
                     except TimeoutError:
                         stop = "timed_out"
                     except CheckpointStorageError:

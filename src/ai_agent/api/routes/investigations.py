@@ -5,14 +5,21 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException
 
 from ai_agent.application.contracts import StartAIRequest
+from ai_agent.application.skills import SkillSnapshot
 from ai_agent.core.config import Settings
 from ai_agent.core.service_auth import IncidentsAuthorization
+from ai_agent.domain.models import ContractModel
 from ai_agent.persistence.checkpoints import CheckpointStorageError
 from ai_agent.persistence.runs import RunBusy, RunConflict, RunRegistry
 
 Authorize = Callable[[str | None, str], Awaitable[None]]
 Authorization = Annotated[str | None, Header()]
 IdempotencyKey = Annotated[str, Header(min_length=1, max_length=200)]
+
+
+class StartWithSkill(ContractModel):
+    request: StartAIRequest
+    skill: SkillSnapshot
 
 
 def build_router(settings: Settings, authorize: Authorize | None = None) -> APIRouter:
@@ -32,9 +39,25 @@ def build_router(settings: Settings, authorize: Authorize | None = None) -> APIR
         idempotency_key: IdempotencyKey,
         authorization: Authorization = None,
     ):
+        return await accept(body, idempotency_key, authorization)
+
+    @router.post("/with-skill", status_code=202)
+    async def start_with_skill(
+        body: StartWithSkill,
+        idempotency_key: IdempotencyKey,
+        authorization: Authorization = None,
+    ):
+        return await accept(body.request, idempotency_key, authorization, body.skill)
+
+    async def accept(
+        body: StartAIRequest,
+        idempotency_key: str,
+        authorization: str | None,
+        skill: SkillSnapshot | None = None,
+    ):
         await check(authorization, "start")
         try:
-            row = await registry.register(body, idempotency_key)
+            row = await registry.register(body, idempotency_key, skill=skill)
         except RunBusy:
             raise HTTPException(
                 429, "AI executor busy", headers={"Retry-After": "5"}

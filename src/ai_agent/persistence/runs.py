@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 
 from ai_agent.agent.state import Observation
 from ai_agent.application.contracts import AIResultCallback, StartAIRequest
+from ai_agent.application.skills import SkillSnapshot
 from ai_agent.core.config import Settings
 from ai_agent.core.logging import log_event
 from ai_agent.persistence.checkpoints import connect_storage
@@ -53,6 +54,9 @@ async def migrate_runs(settings: Settings) -> None:
                 delivered_at timestamptz
             )
         """)
+        await conn.execute(
+            "ALTER TABLE ai_runs ADD COLUMN IF NOT EXISTS skill_snapshot jsonb"
+        )
         await conn.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS ai_runs_single_active
             ON ai_runs ((true)) WHERE status IN ('pending', 'running')
@@ -70,7 +74,10 @@ class RunRegistry:
     def __init__(self, settings: Settings):
         self.settings = settings
 
-    async def register(self, request: StartAIRequest, key: str) -> dict:
+    async def register(
+        self, request: StartAIRequest, key: str, *, skill: SkillSnapshot | None = None
+    ) -> dict:
+        snapshot = skill.model_dump(mode="json") if skill else None
         body = request.model_dump(mode="json", by_alias=True)
         digest = hashlib.sha256(
             json.dumps(body, sort_keys=True, ensure_ascii=False).encode()
@@ -88,6 +95,7 @@ class RunRegistry:
                     len(matches) != 1
                     or row["id"] != request.investigation_id
                     or row["request_hash"] != digest
+                    or row["skill_snapshot"] != snapshot
                     or row["request_key"] != key
                 ):
                     raise RunConflict
@@ -99,15 +107,16 @@ class RunRegistry:
                 raise RunBusy
             cursor = await conn.execute(
                 """INSERT INTO ai_runs
-                   (id, request_key, request_hash, request, status,
+                   (id, request_key, request_hash, request, skill_snapshot, status,
                     accepted_at, deadline_at)
-                   VALUES (%s, %s, %s, %s, 'pending', now(),
+                   VALUES (%s, %s, %s, %s, %s, 'pending', now(),
                            now() + %s) RETURNING *""",
                 (
                     request.investigation_id,
                     key,
                     digest,
                     Jsonb(body),
+                    Jsonb(snapshot) if snapshot else None,
                     timedelta(seconds=request.budget.timeout_seconds),
                 ),
             )

@@ -11,6 +11,7 @@ from ai_agent.agent.verification import verify_cause
 from ai_agent.application.contracts import StartAIRequest
 from ai_agent.application.delivery import Delivery
 from ai_agent.application.mappers import to_graph_state
+from ai_agent.application.skills import SkillSnapshot
 from ai_agent.core.config import Settings
 from ai_agent.core.logging import investigation_id, log_event, timed_event
 from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
@@ -157,6 +158,9 @@ class RunWorker:
                         knowledge = await load_knowledge(
                             self.settings, state["context"]
                         )
+                    if row["skill_snapshot"] is not None:
+                        skill = SkillSnapshot.model_validate(row["skill_snapshot"])
+                        knowledge.insert(0, skill.hint())
                     graph = build_graph(
                         ModelDecisions(
                             self.model,

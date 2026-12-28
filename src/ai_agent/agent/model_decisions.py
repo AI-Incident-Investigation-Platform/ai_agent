@@ -43,7 +43,9 @@ def _decision_message(payload: dict) -> ChatMessage:
             for item in payload["evidence"]
         ],
     }
-    compact.pop("untrusted_knowledge", None)
+    hints = compact.pop("untrusted_knowledge", [])
+    if skills := [hint for hint in hints if hint.get("type") == "skill"]:
+        compact["untrusted_knowledge"] = skills
     if "recent_actions" in compact:
         compact["recent_actions"] = compact["recent_actions"][-1:]
     return ChatMessage(

@@ -4,10 +4,11 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from psycopg.types.json import Jsonb
 
+from ai_agent.agent.state import Observation
 from ai_agent.application.contracts import AIResultCallback, StartAIRequest
 from ai_agent.core.config import Settings
 from ai_agent.core.logging import log_event
@@ -185,7 +186,25 @@ class RunRegistry:
                 )
             return row, False
 
-    async def record_progress(self, conn, request: StartAIRequest, count: int) -> None:
+    async def tool_started(
+        self, conn, request: StartAIRequest, index: int, name: str
+    ) -> None:
+        await enqueue_event(
+            conn,
+            request.investigation_id,
+            request.incident_id,
+            key=f"tool:{index}:started",
+            kind="tool.started",
+            data={
+                "tool_call_id": str(uuid5(request.investigation_id, f"tool:{index}")),
+                "tool_name": name,
+                "input_summary": "Параметры проверены в пределах расследования",
+            },
+        )
+
+    async def record_progress(
+        self, conn, request: StartAIRequest, observations: list[Observation]
+    ) -> None:
         async with conn.transaction():
             await conn.execute(
                 "SELECT id FROM ai_runs WHERE id = %s FOR UPDATE",
@@ -198,19 +217,46 @@ class RunRegistry:
                     (request.investigation_id,),
                 )
             ).fetchone()
-            for step in range(
-                row["count"] + 1, min(count, request.budget.max_steps) + 1
-            ):
+            for index, item in enumerate(observations, 1):
+                if index <= row["count"]:
+                    continue
+                failed = item["status"] == "error"
+                if "duration_ms" in item:
+                    details = (
+                        {
+                            "error_code": "tool_error",
+                            "message": "Не удалось получить данные",
+                        }
+                        if failed
+                        else {
+                            "duration_ms": item["duration_ms"],
+                            "output_summary": item["summary"],
+                        }
+                    )
+                    await enqueue_event(
+                        conn,
+                        request.investigation_id,
+                        request.incident_id,
+                        key=f"tool:{index}:finished",
+                        kind="tool.failed" if failed else "tool.completed",
+                        data={
+                            "tool_call_id": str(
+                                uuid5(request.investigation_id, f"tool:{index}")
+                            ),
+                            "tool_name": item["tool_name"],
+                            **details,
+                        },
+                    )
                 await enqueue_event(
                     conn,
                     request.investigation_id,
                     request.incident_id,
-                    key=f"progress:{step}",
+                    key=f"progress:{index}",
                     kind="investigation.progress",
                     data={
-                        "step": step,
-                        "tool_calls_count": step,
-                        "summary": "Результат диагностического вызова обработан",
+                        "step": item.get("step", index),
+                        "tool_calls_count": item.get("tool_calls_count", index),
+                        "summary": item["summary"],
                     },
                 )
 
@@ -232,6 +278,49 @@ class RunRegistry:
             row = await cursor.fetchone()
             if row is None:
                 return False
+            last = await (
+                await conn.execute(
+                    """SELECT payload FROM ai_callback_outbox
+                       WHERE run_id = %s ORDER BY sequence DESC LIMIT 1""",
+                    (result.investigation_id,),
+                )
+            ).fetchone()
+            if last and last["payload"].get("type") == "tool.started":
+                call = last["payload"]["data"]
+                await enqueue_event(
+                    conn,
+                    result.investigation_id,
+                    result.incident_id,
+                    key="tool:interrupted",
+                    kind="tool.failed",
+                    data={
+                        "tool_call_id": call["tool_call_id"],
+                        "tool_name": call["tool_name"],
+                        "error_code": "tool_interrupted",
+                        "message": "Расследование остановлено до обработки результата",
+                    },
+                    occurred_at=result.finished_at,
+                )
+            for evidence in result.evidence:
+                await enqueue_event(
+                    conn,
+                    result.investigation_id,
+                    result.incident_id,
+                    key=f"evidence:{evidence.id}",
+                    kind="evidence.added",
+                    occurred_at=result.finished_at,
+                    data={"evidence": evidence.model_dump(mode="json")},
+                )
+            for hypothesis in result.hypotheses:
+                await enqueue_event(
+                    conn,
+                    result.investigation_id,
+                    result.incident_id,
+                    key=f"hypothesis:{hypothesis.id}",
+                    kind="hypothesis.updated",
+                    occurred_at=result.finished_at,
+                    data={"hypothesis": hypothesis.model_dump(mode="json")},
+                )
             event_data = {
                 "completed": {"result_event_id": str(result.event_id)},
                 "inconclusive": {

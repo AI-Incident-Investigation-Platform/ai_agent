@@ -159,10 +159,48 @@ async def verify_process_restart(settings):
         assert [r["event_key"] for r in await cursor.fetchall()] == [
             "pending",
             "started",
+            "tool:1:started",
+            "tool:1:finished",
             "progress:1",
+            f"evidence:{after['result']['evidence'][0]['id']}",
             "terminal",
             "result",
         ]
+
+
+async def verify_tool_failure(settings, *, interrupted: bool):
+    class BrokenMCP(DemoMCP):
+        async def call(self, name, arguments):
+            raise RuntimeError("private-test-marker")
+
+    @asynccontextmanager
+    async def connect(_):
+        yield BrokenMCP()
+
+    worker = RunWorker(settings, model=DemoModel(), open_mcp=connect)
+    run = StartAIRequest.model_validate_json(EXAMPLE.read_bytes()).model_copy(
+        update={"investigation_id": uuid4()}
+    )
+    await worker.registry.register(run, str(run.investigation_id))
+    if interrupted:
+        async with worker.registry.worker_session() as db:
+            await worker.registry.claim(db)
+            await worker.registry.tool_started(db, run, 1, "search_logs")
+        await worker.registry.request_cancel(run.investigation_id)
+    assert await worker.run_once()
+    async with connect_storage(settings) as db:
+        cursor = await db.execute(
+            """SELECT payload FROM ai_callback_outbox
+               WHERE run_id = %s AND event_key LIKE 'tool:%%' ORDER BY sequence""",
+            (run.investigation_id,),
+        )
+        events = [row["payload"] for row in await cursor.fetchall()]
+    assert [event["type"] for event in events] == ["tool.started", "tool.failed"]
+    assert events[0]["data"]["tool_call_id"] == events[1]["data"]["tool_call_id"]
+    assert events[1]["data"]["error_code"] == (
+        "tool_interrupted" if interrupted else "tool_error"
+    )
+    assert "private-test-marker" not in repr(events)
 
 
 def test_incidents_protocol_and_durable_worker(caplog):
@@ -187,6 +225,8 @@ def test_incidents_protocol_and_durable_worker(caplog):
                 await migrate_runs(settings)
                 await verify_run()
                 await verify_process_restart(settings)
+                await verify_tool_failure(settings, interrupted=False)
+                await verify_tool_failure(settings, interrupted=True)
                 await verify_legacy_result()
             finally:
                 await admin.execute(
@@ -331,25 +371,34 @@ def test_incidents_protocol_and_durable_worker(caplog):
                        WHERE run_id = %s AND sequence = 1""",
                     (first_id,),
                 )
-            for _ in range(5):
+            for _ in range(8):
                 assert await worker().deliver_once()
             assert interrupted_deliveries[0] == deliveries[0] == deliveries[1]
             assert deliveries[-1] == ("result", stored)
             assert "private-test-marker" not in repr(deliveries)
             events = [payload for kind, payload in deliveries[1:] if kind == "event"]
-            assert [event["sequence"] for event in events] == [1, 2, 3, 4]
+            assert [event["sequence"] for event in events] == list(range(1, 8))
             assert [event["type"] for event in events] == [
                 "investigation.pending",
                 "investigation.started",
+                "tool.started",
+                "tool.completed",
                 "investigation.progress",
+                "evidence.added",
                 "investigation.inconclusive",
             ]
-            assert len({event["event_id"] for event in events}) == 4
+            assert len({event["event_id"] for event in events}) == 7
+            assert (
+                events[2]["data"]["tool_call_id"] == events[3]["data"]["tool_call_id"]
+            )
+            assert events[2]["data"]["tool_name"] == "search_logs"
+            assert events[3]["data"]["duration_ms"] >= 0
+            assert events[5]["data"]["evidence"] == stored["evidence"][0]
             async with connect_storage(settings) as db:
                 rejected = await (
                     await db.execute(
                         """SELECT attempts, failure_reason FROM ai_callback_outbox
-                           WHERE run_id = %s AND sequence = 3""",
+                           WHERE run_id = %s AND sequence = 5""",
                         (first_id,),
                     )
                 ).fetchone()

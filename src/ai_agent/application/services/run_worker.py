@@ -125,6 +125,9 @@ class RunWorker:
                 except TimeoutError:
                     pass
 
+        async def tool_started(index: int, name: str) -> None:
+            await self.registry.tool_started(conn, request, index, name)
+
         async def investigate(saver, *, resume: bool):
             async with asyncio.timeout(
                 max(0, state["deadline_at"] - datetime.now(UTC).timestamp())
@@ -165,6 +168,7 @@ class RunWorker:
                         schemas,
                         knowledge_search=search,
                         checkpointer=saver,
+                        on_tool_start=tool_started,
                         is_cancel_requested=lambda _: cancel_requested,
                         verify_hypothesis=self.verify_hypothesis,
                     )
@@ -180,14 +184,13 @@ class RunWorker:
                             continue
                         saved = await saver.aget_tuple(config)
                         if saved is not None:
-                            published = len(
-                                saved.checkpoint["channel_values"].get(
-                                    "observations", []
-                                )
+                            observations = saved.checkpoint["channel_values"].get(
+                                "observations", []
                             )
                             await self.registry.record_progress(
-                                conn, request, published
+                                conn, request, observations
                             )
+                            published = len(observations)
                     return current
 
         async with connect_checkpointer(self.settings) as saver:
@@ -238,7 +241,7 @@ class RunWorker:
             if stop:
                 state["terminal_status"] = stop
             await self.registry.record_progress(
-                conn, request, len(state.get("observations", []))
+                conn, request, state.get("observations", [])
             )
             result = await finalize_investigation(
                 state,

@@ -69,6 +69,35 @@ class Review(Source):
         )
 
 
+class LocalSnapshot(ContractModel):
+    project_id: UUID
+    environment_id: UUID
+    documents: list[Document]
+    reviews: list[Review] = Field(default_factory=list)
+
+    def snapshot(self) -> Snapshot:
+        documents = list(self.documents)
+        ids = {doc.id for doc in documents}
+        for review in self.reviews:
+            if (
+                review.project_id != self.project_id
+                or review.environment_id != self.environment_id
+                or review.incident_id in ids
+            ):
+                raise ValueError("Unexpected review scope or duplicate incident")
+            ids.add(review.incident_id)
+            if review.decision != "rejected":
+                doc = review.document()
+                if doc is None:
+                    raise ValueError("Missing reviewed cause")
+                documents.append(doc)
+        return Snapshot(
+            project_id=self.project_id,
+            environment_id=self.environment_id,
+            documents=documents,
+        )
+
+
 class Page(ContractModel):
     items: list[dict] = Field(max_length=100)
     next_cursor: str | None = Field(min_length=1, max_length=512)

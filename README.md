@@ -259,6 +259,29 @@ AI_AGENT_LLM_BASE_URL=http://127.0.0.1:18080/v1 AI_AGENT_LOG_LEVEL=WARNING \
 Сервер должен привязать инструменты к доверенному контексту расследования
 и проверить права на источники. В демо эта привязка действует только для одного запуска.
 
+### Память инцидентов между запусками
+
+При работающей BGE-M3 на порту 18082 выполните команды в одном терминале.
+Используйте отдельный каталог. **Каждый sync заменяет полный снимок проекта
+и окружения**, включая документы. Отсутствующие записи удаляются.
+
+```bash
+export AI_AGENT_RAG_PATH="$(mktemp -d)"
+export AI_AGENT_RAG_PROJECT_ID=55555555-5555-4555-8555-555555555555
+export AI_AGENT_RAG_ENVIRONMENT_ID=66666666-6666-4666-8666-666666666666
+export AI_AGENT_RAG_ACCESS='["incidents"]'
+uv run --locked --extra rag python scripts/rag.py sync tests/fixtures/rag/reviews.json
+uv run --locked --extra rag python scripts/rag.py search 'payment-service HTTP 500 spike' \
+  --incidents --service-id 77777777-7777-4777-8777-777777777777
+```
+
+Ожидается один результат `incident_memory`. Для следующих запусков сохраните
+путь к индексу. При поиске из CLI можно исключить текущий инцидент флагом
+`--exclude-incident UUID`. Воркер делает это автоматически. В снимке `reviews`
+принимаются решения `confirmed`, `corrected` и `rejected`. Для исправления
+нужно указать `corrected_root_cause` и увеличить версию. Отклонённые причины
+в поиск не попадают. Сервис сам не записывает в память неподтверждённый RCA.
+
 ## Запуск API и воркера
 
 Для локальной конфигурации используйте [.env.example](.env.example). Для

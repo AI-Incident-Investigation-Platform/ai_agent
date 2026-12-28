@@ -1,4 +1,5 @@
 import ast
+import re
 from datetime import datetime
 from uuid import uuid5
 
@@ -12,85 +13,153 @@ def _pool_call(node, method, args):
     func = call.func
     if (
         isinstance(func, ast.Attribute)
-        and isinstance(func.value, ast.Name)
         and func.attr == method
         and not call.keywords
         and all(isinstance(arg, ast.Name) for arg in call.args)
         and [arg.id for arg in call.args] == args
     ):
-        return func.value.id
+        match func.value:
+            case ast.Name(id=name):
+                return name
+            case ast.Attribute(value=ast.Name(id=owner), attr=attr):
+                return f"{owner}.{attr}"
     return None
 
 
-def _before_release(
-    body: list[ast.stmt], pool: str, conn: str
-) -> tuple[int, str] | None:
-    for index, stmt in enumerate(body):
-        match stmt:
-            case ast.Assign(targets=[ast.Name(id=target)], value=ast.Await(value=call)):
-                if target in (pool, conn) or not isinstance(call, ast.Call):
-                    return None
-                if any(
-                    isinstance(n, ast.Attribute) and n.attr in {"release", "close"}
-                    for n in ast.walk(call)
-                ):
-                    return None
-            case ast.If(
-                test=ast.Name(id=test),
-                body=[ast.Return(value=ast.Name(id=value)) as ret],
-                orelse=[],
-            ) if test == value:
-                if any(
-                    isinstance(later, ast.Expr)
-                    and _pool_call(later.value, "release", [conn]) == pool
-                    for later in body[index + 1 :]
-                ):
-                    return ret.lineno, value
-                return None
+def _assignment(stmt):
+    match stmt:
+        case ast.Assign(targets=[ast.Name(id=name)], value=value):
+            return name, value
+        case ast.AnnAssign(target=ast.Name(id=name), value=value):
+            return name, value
+    return None, None
+
+
+def _uses_connection(query, conn: str) -> bool:
+    if not isinstance(query, ast.Await) or not isinstance(query.value, ast.Call):
+        return False
+    used = False
+    for node in ast.walk(query):
+        if isinstance(node, ast.NamedExpr) or (
+            isinstance(node, ast.Attribute) and node.attr in {"close", "release"}
+        ):
+            return False
+        if isinstance(node, ast.Name) and node.id == conn:
+            used = True
+    return used
+
+
+def _early_return(fn: ast.AsyncFunctionDef, line: int) -> str | None:
+    for index, stmt in enumerate(fn.body):
+        if not isinstance(stmt, ast.If) or stmt.orelse or index < 2:
+            continue
+        match stmt.body:
+            case [ast.Return(value=ast.Name(id=value), lineno=at)] if at == line:
+                pass
+            case _:
+                continue
+        match stmt.test:
+            case ast.Name(id=test):
+                pass
+            case ast.Compare(
+                left=ast.Name(id=test),
+                ops=[ast.IsNot()],
+                comparators=[ast.Constant(value=None)],
+            ):
+                pass
             case _:
                 return None
-    return None
-
-
-def _delegation(tree: ast.Module) -> tuple[int, str] | None:
-    match tree.body:
-        case [
-            ast.ImportFrom(
-                module=module, level=0, names=[ast.alias(name=name, asname=None)]
-            ),
-            ast.AsyncFunctionDef(
-                decorator_list=[],
-                body=[
-                    ast.Return(
-                        value=ast.Await(
-                            value=ast.Call(
-                                func=ast.Name(id=target), args=args, keywords=[]
-                            )
-                        )
-                    ) as ret
-                ],
-            ),
-        ] if (
-            module and name == target and all(isinstance(arg, ast.Name) for arg in args)
+        conn, acquire = _assignment(fn.body[index - 2])
+        result, query = _assignment(fn.body[index - 1])
+        pool = _pool_call(acquire, "acquire", [])
+        if (
+            not pool
+            or not conn
+            or result != test
+            or test != value
+            or len({pool.split(".")[0], conn, result}) != 3
+            or not _uses_connection(query, conn)
         ):
-            return ret.lineno, module.replace(".", "/") + ".py"
+            return None
+        for later in fn.body[index + 1 :]:
+            if isinstance(later, ast.Expr):
+                return (
+                    value
+                    if _pool_call(later.value, "release", [conn]) == pool
+                    else None
+                )
+            target, operation = _assignment(later)
+            if target in (conn, pool.split(".")[0]) or not _uses_connection(
+                operation, conn
+            ):
+                return None
     return None
 
 
-def _early_return(tree: ast.Module) -> tuple[int, str] | None:
-    matches = []
-    for fn in tree.body:
-        if not isinstance(fn, ast.AsyncFunctionDef) or fn.decorator_list:
+def _delegation(
+    tree: ast.Module, fn: ast.AsyncFunctionDef, path: str, line: int
+) -> str | None:
+    body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+    match body:
+        case [ast.Return(value=ast.Await(value=ast.Call() as call), lineno=at)] if (
+            at == line
+        ):
+            pass
+        case _:
+            return None
+    if not all(isinstance(arg, ast.Name) for arg in call.args) or call.keywords:
+        return None
+    match call.func:
+        case ast.Name(id=target):
+            module_call = False
+        case ast.Attribute(value=ast.Name(id=target)):
+            module_call = True
+        case _:
+            return None
+    if any(isinstance(arg, ast.arg) and arg.arg == target for arg in ast.walk(fn.args)):
+        return None
+    paths = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == target:
+                return None
             continue
-        for index, stmt in enumerate(fn.body):
-            if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue
+        if not isinstance(node, (ast.ImportFrom, ast.Import)):
+            return None
+        for alias in node.names:
+            if alias.name == "*":
+                return None
+            if (alias.asname or alias.name.split(".")[0]) != target:
                 continue
-            pool = _pool_call(stmt.value, "acquire", [])
-            if pool and isinstance(stmt.targets[0], ast.Name):
-                match = _before_release(fn.body[index + 1 :], pool, stmt.targets[0].id)
-                if match:
-                    matches.append(match)
-    return matches[0] if len(matches) == 1 else None
+            if isinstance(node, ast.Import):
+                if not module_call or (not alias.asname and "." in alias.name):
+                    return None
+                module = alias.name
+            else:
+                if module_call or not node.module:
+                    return None
+                module = node.module
+                if node.level:
+                    base = path.split("/")[: -node.level]
+                    if not base:
+                        return None
+                    module = ".".join([*base, module])
+            paths.append(module.replace(".", "/") + ".py")
+    return paths[0] if len(paths) == 1 and paths[0] != path else None
+
+
+def _functions(tree: ast.Module):
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and not node.decorator_list:
+            yield from (
+                method
+                for method in node.body
+                if isinstance(method, ast.AsyncFunctionDef)
+            )
+        elif isinstance(node, ast.AsyncFunctionDef):
+            yield node
 
 
 def code_evidence(
@@ -116,7 +185,7 @@ def code_evidence(
         or item.get("truncated") is not False
         or not isinstance(item.get("content_excerpt"), str)
         or any(
-            not args.get(k) or item.get(k) != args[k]
+            not isinstance(args.get(k), str) or not args[k] or item.get(k) != args[k]
             for k in ("repository", "ref", "path")
         )
     ):
@@ -128,12 +197,23 @@ def code_evidence(
         tree = ast.parse(content)
     except SyntaxError, ValueError, RecursionError:
         return None
-    delegation = _delegation(tree)
-    match = delegation or _early_return(tree)
-    if match is None:
-        return None
-    line, variable = match
     repo, ref, path = args["repository"], args["ref"], args["path"]
+    prefix = f"{repo}/{ref}/{path}#L"
+    anchor = re.fullmatch(
+        re.escape(prefix) + r"([1-9][0-9]{0,5})", source.source_id or ""
+    )
+    if not anchor:
+        return None
+    line = int(anchor[1])
+    for fn in _functions(tree):
+        if fn.decorator_list or not fn.lineno <= line <= fn.end_lineno:
+            continue
+        delegation = _delegation(tree, fn, path, line)
+        variable = delegation or _early_return(fn, line)
+        if variable:
+            break
+    else:
+        return None
     location = f"{path}:{line}"
     metadata = {"revision": ref}
     if delegation:
@@ -144,8 +224,6 @@ def code_evidence(
         metadata["location"] = location
         summary = f"{location} — ранний возврат обходит освобождение соединения"
         excerpt = f"return {variable}"
-    if source.source_id != f"{repo}/{ref}/{path}#L{line}":
-        return None
     if source.url and (
         source.url.path != f"/{repo}/blob/{ref}/{path}"
         or source.url.fragment != f"L{line}"

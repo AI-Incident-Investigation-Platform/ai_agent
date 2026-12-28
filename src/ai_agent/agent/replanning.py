@@ -42,7 +42,7 @@ def review_step(step: int, action: dict, new: list[dict]) -> Review:
         fact = meta.get("diagnostic_fact")
         if name == "github_get_file" and meta.get("delegate"):
             review.update(
-                check=f"Прямой захват соединения в {args['path']}",
+                check=f"Прямой захват соединения в {record['title']}",
                 outcome="rejected",
                 reason=record["summary"],
                 follow_up=meta["delegate"],

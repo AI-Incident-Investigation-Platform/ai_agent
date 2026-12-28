@@ -380,3 +380,61 @@ def test_chat_accepts_object_arguments_from_llama_server():
     assert asyncio.run(call_chat()).tool_calls == (
         ToolCall("call_1", "search_logs", {"limit": 3}),
     )
+
+
+@pytest.mark.parametrize("sizes", [(12,), (13, 12), (13, 13), (None,)])
+def test_context_counts_template_and_reserves_output(sizes):
+    from ai_agent.agent.model_decisions import _decision_message
+
+    payload = {
+        "scope": {"project_id": "p"},
+        "observations": [1, 2, 3],
+        "evidence": [{"id": "e", "summary": "fact", "excerpt": "raw"}],
+        "untrusted_knowledge": [{"text": "old incident"}],
+        "open_questions": ["check database"],
+    }
+    message = _decision_message(payload)
+    requests = []
+    sizes_iter = iter(sizes)
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(request.url.path)
+        if request.url.path == "/apply-template":
+            assert body["tools"] == [{"type": "function"}]
+            return httpx.Response(200, json={"prompt": "formatted"})
+        if request.url.path == "/tokenize":
+            assert body["content"] == "formatted"
+            size = next(sizes_iter)
+            return httpx.Response(200, json={"tokens": [1] * size if size else None})
+        assert request.url.path == "/v1/chat/completions"
+        data = json.loads(body["messages"][-1]["content"])
+        if len(sizes) == 1:
+            assert data == payload
+        else:
+            assert data["scope"] == payload["scope"]
+            assert data["evidence"] == [{"id": "e", "summary": "fact"}]
+            assert data["observations"] == [2, 3]
+            assert data["open_questions"] == payload["open_questions"]
+            assert "untrusted_knowledge" not in data
+        return httpx.Response(
+            200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+        )
+
+    async def chat():
+        settings = Settings(llm_context_tokens=20, llm_max_tokens=8)
+        async with httpx.AsyncClient(
+            base_url="http://localhost/v1/", transport=httpx.MockTransport(respond)
+        ) as client:
+            return await LlamaCppProvider(settings, client).chat(
+                [message], tools=[{"type": "function"}]
+            )
+
+    if sizes[-1] == 12:
+        assert asyncio.run(chat()).content == "ok"
+    else:
+        with pytest.raises(LLMResponseError):
+            asyncio.run(chat())
+        assert "/v1/chat/completions" not in requests
+    assert requests.count("/tokenize") == len(sizes)
+    assert json.loads(message.content) == payload

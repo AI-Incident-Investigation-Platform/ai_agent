@@ -16,6 +16,7 @@ class ChatMessage:
     content: str | None
     tool_call_id: str | None = None
     tool_calls: tuple[ToolCall, ...] = ()
+    compact_content: str | None = None
 
 
 @dataclass(frozen=True)

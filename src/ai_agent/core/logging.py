@@ -26,6 +26,8 @@ _FIELDS = (
     "tool_name",
     "tool_call_id",
     "response_bytes",
+    "prompt_tokens",
+    "context_compacted",
     "event_id",
     "sequence",
     "attempt",

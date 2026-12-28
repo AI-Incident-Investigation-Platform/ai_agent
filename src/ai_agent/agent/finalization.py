@@ -17,6 +17,7 @@ from ai_agent.agent.state import InvestigationState
 from ai_agent.agent.verification import is_verified_cause
 from ai_agent.application.contracts import AIResultCallback
 from ai_agent.domain.models import Evidence, Hypothesis, RCAReport, TimelineEntry
+from ai_agent.llm.errors import LLMContextError
 from ai_agent.llm.types import ChatMessage, ChatProvider
 
 _SECRET = re.compile(
@@ -221,6 +222,8 @@ async def _generate_proposal(
             return _parse_proposal(response.content, evidence, hypotheses)
         except RunStopped:
             raise
+        except LLMContextError:
+            return None
         except Exception:
             if attempt == 0:
                 messages.append(

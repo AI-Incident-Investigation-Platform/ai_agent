@@ -215,7 +215,7 @@ ID при каждом запуске. Для просмотра исходящ�
 
 ```bash
 llama-server -hf Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M --jinja \
-  --flash-attn on --ctx-size 8192 --host 127.0.0.1 --port 18080 --no-ui
+  --flash-attn on --parallel 1 --ctx-size 8192 --host 127.0.0.1 --port 18080 --no-ui
 ```
 
 Во втором запустите BGE-M3 для эмбеддингов.
@@ -225,9 +225,18 @@ llama-server -hf ggml-org/bge-m3-Q8_0-GGUF --alias bge-m3 --embedding \
   --pooling cls --parallel 1 --ctx-size 2048 --host 127.0.0.1 --port 18082 --no-ui
 ```
 
+В третьем терминале задайте размер окна одного слота llama.cpp. При лимите 8192
+и ответе до 512 токенов на вход остаётся 7680. Параметр необязательный.
+Он включает подсчёт через `/apply-template` и `/tokenize` перед генерацией.
+Если запрос выбора действия слишком большой, агент один раз сокращает историю,
+убирает подсказки RAG и выдержки, сохраняет область, ID и сводки Evidence.
+При повторном превышении расследование получает `inconclusive` с причиной
+`context_limit`. В логах `llm.request` доступны `prompt_tokens` и `context_compacted`.
+
 Дождитесь загрузки обеих моделей и запустите расследование в третьем.
 
 ```bash
+AI_AGENT_LLM_CONTEXT_TOKENS=8192 \
 AI_AGENT_LLM_BASE_URL=http://127.0.0.1:18080/v1 AI_AGENT_LOG_LEVEL=WARNING \
   uv run --locked --extra rag python scripts/demo_investigation.py --rag
 ```

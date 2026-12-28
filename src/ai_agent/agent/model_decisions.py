@@ -34,6 +34,25 @@ class _ActionSelection(BaseModel):
     arguments: dict[str, object]
 
 
+def _decision_message(payload: dict) -> ChatMessage:
+    compact = {
+        **payload,
+        "observations": payload["observations"][-2:],
+        "evidence": [
+            {"id": item["id"], "summary": item["summary"]}
+            for item in payload["evidence"]
+        ],
+    }
+    compact.pop("untrusted_knowledge", None)
+    if "recent_actions" in compact:
+        compact["recent_actions"] = compact["recent_actions"][-1:]
+    return ChatMessage(
+        "user",
+        json.dumps(payload, ensure_ascii=False),
+        compact_content=json.dumps(compact, ensure_ascii=False, separators=(",", ":")),
+    )
+
+
 class ModelDecisions:
     def __init__(
         self,
@@ -219,7 +238,7 @@ class ModelDecisions:
                     "and evidence_against_ids). Use only supplied Evidence IDs."
                     + self.guidance,
                 ),
-                ChatMessage("user", json.dumps(payload, ensure_ascii=False)),
+                _decision_message(payload),
             ],
             tools=[
                 t
@@ -295,7 +314,7 @@ class ModelDecisions:
                 "system",
                 instruction + self.guidance + "\nTools: " + json.dumps(catalog),
             ),
-            ChatMessage("user", json.dumps(payload, ensure_ascii=False)),
+            _decision_message(payload),
         ]
         completion = await self.model.chat(messages, response_schema=schema)
         if completion.tool_calls or not completion.content:

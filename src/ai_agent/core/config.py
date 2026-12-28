@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     llm_model: str = "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M"
     llm_timeout_seconds: float = Field(default=60, gt=0)
     llm_connect_timeout_seconds: float = Field(default=5, gt=0)
+    llm_context_tokens: int | None = Field(default=None, gt=0)
     llm_max_tokens: int = Field(default=512, gt=0)
     llm_temperature: float = Field(default=0, ge=0, le=2)
     llm_action_mode: Literal["native", "json_schema"] = "native"

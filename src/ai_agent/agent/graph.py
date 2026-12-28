@@ -29,7 +29,7 @@ from ai_agent.agent.replanning import retain_rejections, review_step
 from ai_agent.agent.state import InvestigationState, LLMProbeState
 from ai_agent.core.logging import timed_event
 from ai_agent.domain.models import ExecutionBudget, InvestigationContext
-from ai_agent.llm.errors import LLMError, LLMResponseError
+from ai_agent.llm.errors import LLMContextError, LLMError, LLMResponseError
 from ai_agent.llm.types import ChatMessage, ChatProvider
 from ai_agent.mcp.client import KNOWLEDGE_TOOLS
 from ai_agent.mcp.retrieval import KnowledgeQuery, KnowledgeSearch, can_refine
@@ -134,6 +134,16 @@ def build_graph(
                 break
             except RunStopped as exc:
                 return {**exc.state_update(), "step": state["step"] + 1}
+            except LLMContextError:
+                return {
+                    "step": state["step"] + 1,
+                    "terminal_status": "inconclusive",
+                    "terminal_reason": "context_limit",
+                    "event_summaries": [
+                        *state["event_summaries"],
+                        "Model context limit reached",
+                    ],
+                }
             except LLMResponseError, ValueError, TypeError:
                 if attempt == 1:
                     return {

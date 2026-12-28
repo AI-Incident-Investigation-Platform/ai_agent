@@ -497,3 +497,15 @@ def test_open_code_question_survives_interruption(stop):
     assert review["outcome"] == "rejected"
     assert review["evidence_against"] == [final["evidence"][0]["id"]]
     assert "checkout/storage.py" in review["question"]
+
+
+def test_context_overflow_stops_without_retrying_same_prompt():
+    from ai_agent.llm.errors import LLMContextError
+
+    def overflow(_):
+        raise LLMContextError("too long")
+
+    final, executor = run([overflow])
+    assert final["terminal_status"] == "inconclusive"
+    assert final["terminal_reason"] == "context_limit"
+    assert not executor.calls

@@ -116,6 +116,8 @@ class KnowledgeIndex:
                     break
         stale = existing - desired.keys()
         new = desired.keys() - existing
+        if stale:
+            self.client.delete(_COLLECTION, points_selector=list(stale))
         for key in sorted(new):
             if deadline is not None and monotonic() >= deadline:
                 raise TimeoutError
@@ -133,8 +135,6 @@ class KnowledgeIndex:
                 _COLLECTION,
                 points=[models.PointStruct(id=key, vector=vector, payload=payload)],
             )
-        if stale:
-            self.client.delete(_COLLECTION, points_selector=list(stale))
         return {"indexed": len(new), "removed": len(stale), "total": len(desired)}
 
     def call(

@@ -28,6 +28,8 @@ def investigation(tmp_path, monkeypatch):
         _env_file=None,
         rag_enabled=True,
         rag_source="backend",
+        rag_project_id=context.project_id,
+        rag_environment_id=context.environment_id,
         rag_path=tmp_path,
         rag_access={"docs", "incidents"},
         auth_url="http://auth.test",
@@ -166,3 +168,79 @@ def test_pagination_filters_before_ranking_and_rejects_repeated_cursor(investiga
     assert [h["source_id"] for h in lookup()] == [doc["id"]]
     rows["content"] = {"items": [], "next_cursor": "loop"}
     assert lookup() == []
+
+
+def test_foreign_and_current_incidents_never_reach_encoder_or_disk(
+    investigation, tmp_path
+):
+    from ai_agent.rag.index import KnowledgeIndex
+    from ai_agent.rag.models import LocalModels
+
+    lookup, ctx, rows, inputs = investigation
+    rows["content"] = []
+    review = rows["incidents"][0]
+    for fields in [
+        {"service_ids": [str(uuid4())]},
+        {"incident_id": str(ctx.incident_id)},
+        {"investigation_id": str(ctx.investigation_id)},
+    ]:
+        other = dict(
+            review,
+            incident_id=str(uuid4()),
+            corrected_root_cause="out-of-scope",
+        )
+        rows["incidents"].append(other | fields)
+    assert lookup()[0]["source_id"] == review["incident_id"]
+    assert not any(b"out-of-scope" in text for text in inputs)
+    with (
+        httpx.Client() as http,
+        KnowledgeIndex(
+            tmp_path / "backend/incidents", LocalModels(http, "bge-m3")
+        ) as index,
+    ):
+        assert index.client.count("knowledge_v1").count == 1
+
+
+def test_revoke_before_embedding_failure_then_recover(
+    investigation, tmp_path, monkeypatch
+):
+    from ai_agent.rag.index import KnowledgeIndex
+    from ai_agent.rag.models import LocalModels
+
+    lookup, _, rows, _ = investigation
+    rows["content"] = []
+    review = rows["incidents"][0]
+    assert lookup()[0]["version"] == 1
+    review.update(decision="rejected", version=2)
+    replacement = dict(
+        review, incident_id=str(uuid4()), decision="confirmed", root_cause="new"
+    )
+    rows["incidents"].append(replacement)
+
+    def unavailable(*args, **kwargs):
+        raise httpx.ConnectError("unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalModels, "embed", unavailable)
+        assert lookup() == []
+    with (
+        httpx.Client() as http,
+        KnowledgeIndex(
+            tmp_path / "backend/incidents", LocalModels(http, "bge-m3")
+        ) as index,
+    ):
+        assert index.client.count("knowledge_v1").count == 0
+    assert lookup()[0]["source_id"] == replacement["incident_id"]
+    rows["incidents"] = []
+    assert lookup() == []
+
+
+def test_pinned_scope_is_checked_before_token_request(investigation, monkeypatch):
+    lookup, ctx, _, _ = investigation
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No token should be requested outside the configured scope")
+
+    monkeypatch.setattr(httpx.MockTransport, "handle_request", unexpected)
+    for field in ("project_id", "environment_id"):
+        assert not lookup(ctx.model_copy(update={field: uuid4()}))

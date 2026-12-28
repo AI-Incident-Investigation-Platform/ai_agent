@@ -41,6 +41,8 @@ def search_knowledge(
     with KnowledgeIndex(path, models) as index:
         if backend:
             index.sync(snapshot, deadline=deadline)
+            if monotonic() >= deadline:
+                raise TimeoutError
         result = index.call(
             scope,
             name,

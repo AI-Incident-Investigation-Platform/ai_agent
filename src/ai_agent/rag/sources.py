@@ -55,7 +55,7 @@ class Review(Source):
             else self.root_cause
         )
         if not cause or not cause.strip():
-            return None
+            raise ValueError("Missing reviewed cause")
         return Document(
             id=self.incident_id,
             version=self.version,
@@ -86,10 +86,7 @@ class LocalSnapshot(ContractModel):
             ):
                 raise ValueError("Unexpected review scope or duplicate incident")
             ids.add(review.incident_id)
-            if review.decision != "rejected":
-                doc = review.document()
-                if doc is None:
-                    raise ValueError("Missing reviewed cause")
+            if (doc := review.document()) is not None:
                 documents.append(doc)
         return Snapshot(
             project_id=self.project_id,
@@ -110,6 +107,13 @@ def fetch_snapshot(
     source: Literal["docs", "incidents"],
     deadline: float,
 ) -> Snapshot:
+    if (
+        source not in settings.rag_access
+        or not context.service_ids
+        or settings.rag_project_id not in (None, context.project_id)
+        or settings.rag_environment_id not in (None, context.environment_id)
+    ):
+        raise ValueError("RAG source outside configured scope")
     if source == "docs":
         owner, base, route, schema = (
             "content",
@@ -144,6 +148,7 @@ def fetch_snapshot(
     url = f"{str(base).rstrip('/')}/internal/v1/projects/{context.project_id}/{route}"
     params = {"environment_id": str(context.environment_id)}
     documents = []
+    services = set(context.service_ids)
     seen = set()
     ids = set()
     remaining = 4 * 1024 * 1024
@@ -176,6 +181,13 @@ def fetch_snapshot(
             if key in ids:
                 raise ValueError("Duplicate source")
             ids.add(key)
+            if services.isdisjoint(row.service_ids):
+                continue
+            if isinstance(row, Review) and (
+                row.incident_id == context.incident_id
+                or row.investigation_id == context.investigation_id
+            ):
+                continue
             if (doc := row.document()) is not None:
                 documents.append(doc)
         cursor = page.next_cursor

@@ -2,6 +2,7 @@ import re
 from datetime import datetime, timedelta
 from uuid import uuid5
 
+from ai_agent.agent.log_signals import error_identity, log_signal
 from ai_agent.domain.models import (
     Evidence,
     Hypothesis,
@@ -17,51 +18,49 @@ _POOL_TIMEOUT = re.compile(
     re.IGNORECASE,
 )
 _DEPENDENCIES = {
-    "redis": ("HTTP 500: Redis connection refused", "redis.connect", "http_5xx_rate"),
-    "slow_sql": (
-        "HTTP 504: PostgreSQL statement timeout",
-        "postgresql.select",
-        "http_p95_latency",
-    ),
-    "external_api": (
-        "HTTP 502: upstream API timeout",
-        "http.client.request",
-        "http_5xx_rate",
-    ),
+    "redis": ("redis.connect", "http_5xx_rate"),
+    "slow_sql": ("postgresql.select", "http_p95_latency"),
+    "external_api": ("http.client.request", "http_5xx_rate"),
 }
 _RELEASE = re.compile(
     r"Startup failed: missing ([A-Z][A-Z0-9_]{1,47}) \[version=([a-zA-Z0-9._-]{1,48})\]"
 )
 _SERVICE = re.compile(r"[a-zA-Z0-9._-]{1,64}")
 _CAUSES = {
+    "redis_connection": (
+        r"\bHTTP\s+500\b|5xx",
+        "Ошибка подключения к Redis",
+        "Журнал зафиксировал ошибку соединения с Redis. Операция подключения "
+        "видна в той же трассировке, частота HTTP 5xx выросла.",
+    ),
     "redis": (
-        r"\bHTTP\s+5(?:00|xx)\b",
+        r"\bHTTP\s+500\b|5xx",
         "Отказ в подключении к Redis",
-        "Запрос завершился HTTP 500 при подключении к Redis. "
+        "Журнал зафиксировал отказ в подключении к Redis. "
         "Операция подключения видна в той же трассировке, частота HTTP 5xx выросла.",
     ),
     "slow_sql": (
-        r"\b(?:latency|slow|задержк\w*|HTTP 504)\b",
+        r"latency|p95|\b(?:slow|задержк\w*|HTTP 504)\b",
         "Таймаут медленного SELECT в PostgreSQL",
-        "В запросе с HTTP 504 журнал зафиксировал таймаут SQL. "
+        "Журнал зафиксировал таймаут SQL. "
         "Длительный SELECT виден в этой же трассировке, p95 задержки вырос.",
     ),
     "external_api": (
-        r"\bHTTP\s+5(?:02|xx)\b",
+        r"\bHTTP\s+502\b|5xx",
         "Таймаут запроса к внешнему API",
-        "Запрос завершился HTTP 502 при ожидании ответа внешнего API. "
+        "Журнал зафиксировал таймаут исходящего HTTP-запроса. "
         "В трассировке есть исходящий HTTP-запрос, частота HTTP 5xx выросла.",
     ),
     "failed_release": (
-        r"\b(?:deploy\w*|release|релиз\w*|выкладк\w*)\b",
+        r"deploy|release|service[_ -]?down|\b(?:релиз\w*|выкладк\w*)\b",
         "Релиз {version} не запустился из-за отсутствия {setting}",
         "Реестр отметил неудачную выкладку. При запуске этой версии "
         "отсутствовал {setting}, доступность сервиса упала с 1 до 0.",
     ),
     "db_pool_timeouts": (
-        r"\bHTTP\s+5(?:00|xx)\b",
+        r"\bHTTP\s+500\b|5xx",
         "Таймаут получения соединения PostgreSQL",
-        "Запрос завершился HTTP 500 при ожидании соединения PostgreSQL. "
+        "Журнал зафиксировал таймаут ожидания соединения PostgreSQL. "
         "В этот момент метрика таймаутов пула выросла. "
         "Причина нехватки свободных соединений пока неизвестна.",
     ),
@@ -75,21 +74,41 @@ _CAUSES = {
 
 
 def trace_fact(spans: list[dict], window: TimeWindow) -> tuple[dict, str] | None:
-    matches = [
-        (span, cause, operation)
-        for span in spans
-        for cause, (_, operation, _) in _DEPENDENCIES.items()
-        if span.get("operation") == operation
-    ]
-    if len(matches) != 1:
-        return None
-    span, cause, operation = matches[0]
+    failures = [s for s in spans if str(s.get("status", "")).upper() == "ERROR"]
+    if failures:
+        if len(failures) != 1:
+            return None
+        span = failures[0]
+        operation = span.get("operation")
+        status = span.get("http.response.status_code", span.get("http.status_code"))
+        identity = error_identity(span)
+        if (
+            not identity
+            or not isinstance(operation, str)
+            or not re.fullmatch(r"[a-zA-Z0-9._:/ -]{1,96}", operation)
+            or type(status) is not int
+            or not 500 <= status < 600
+            or span.get("http.status_code", status) != status
+        ):
+            return None
+        cause = "request_failure"
+    else:
+        matches = [
+            (span, cause, operation)
+            for span in spans
+            for cause, (operation, _) in _DEPENDENCIES.items()
+            if str(span.get("operation")).lower().replace(" ", ".") == operation
+        ]
+        if len(matches) != 1:
+            return None
+        span, cause, operation = matches[0]
     duration = span.get("duration_ms")
     service = span.get("service_name")
     if (
         not isinstance(service, str)
         or not _SERVICE.fullmatch(service)
         or not isinstance(span.get("span_id"), str)
+        or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", span["span_id"])
         or type(duration) not in (int, float)
         or not 0 < duration <= 1200000
         or (cause == "slow_sql" and duration < 1000)
@@ -99,6 +118,16 @@ def trace_fact(spans: list[dict], window: TimeWindow) -> tuple[dict, str] | None
     end = start + timedelta(milliseconds=duration)
     if not window.from_ <= start <= end <= window.to:
         return None
+    if failures:
+        return {
+            "service": service,
+            "ended_at": end.timestamp(),
+            "started_at": start.timestamp(),
+            "span_id": span["span_id"],
+            "operation": operation,
+            "http_status": status,
+            "error_name": identity,
+        }, f"{service}: {operation} — HTTP {status}, {identity}"
     return {
         "operation_cause": cause,
         "service": service,
@@ -130,27 +159,32 @@ def diagnostic_fact(name: str, arguments: dict, item: dict) -> tuple[dict, str] 
         ):
             return None
         if valid_service:
-            release = _RELEASE.fullmatch(message)
-            if release:
-                setting, version = release.groups()
-                return {
+            signal = log_signal(item) or {}
+            if release := _RELEASE.fullmatch(message):
+                signal = {
                     "diagnostic_fact": "failed_release",
-                    "setting": setting,
-                    "version": version,
-                    "service": service,
-                }, f"{service}: при запуске {version} отсутствует {setting}"
+                    "setting": release[1],
+                    "version": release[2],
+                }
+            cause = signal.get("diagnostic_fact")
+            if cause == "failed_release":
+                return {**signal, "service": service}, (
+                    f"{service}: при запуске {signal['version']} "
+                    f"отсутствует {signal['setting']}"
+                )
             trace = item.get("trace_id")
-            for cause, (error, _, _) in _DEPENDENCIES.items():
-                if (
-                    message == error
-                    and isinstance(trace, str)
-                    and re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", trace)
+            if cause in _DEPENDENCIES or cause == "redis_connection":
+                if not isinstance(trace, str) or not re.fullmatch(
+                    r"[a-zA-Z0-9_-]{8,64}", trace
                 ):
-                    return {
-                        "diagnostic_fact": cause,
-                        "service": service,
-                        "trace_id": trace,
-                    }, f"{service}: {error} (trace_id={trace})"
+                    return None
+                return {
+                    "diagnostic_fact": cause,
+                    "service": service,
+                    "trace_id": trace,
+                }, f"{service}: {_CAUSES[cause][1]} (trace_id={trace})"
+            if cause in ("pod_restarts", "db_pool_timeouts"):
+                return {"diagnostic_fact": cause}, _CAUSES[cause][1]
         match = _POOL_TIMEOUT.fullmatch(message)
         if match:
             metadata = {"diagnostic_fact": "db_pool_timeouts"}
@@ -160,10 +194,6 @@ def diagnostic_fact(name: str, arguments: dict, item: dict) -> tuple[dict, str] 
             if match["location"]:
                 summary += f", соединение не возвращено в {match['location']}"
             return metadata, summary
-        if message in ("OOMKilled", "Previous container exited with OOMKilled"):
-            return {
-                "diagnostic_fact": "pod_restarts"
-            }, "Контейнер завершён с причиной OOMKilled"
         return None
     if name != "query_prometheus":
         return None
@@ -200,6 +230,37 @@ def diagnostic_fact(name: str, arguments: dict, item: dict) -> tuple[dict, str] 
     return {"diagnostic_fact": query, "confirmed": confirmed}, summary
 
 
+def _request_failure(evidence: tuple[Evidence, ...]) -> list[Evidence]:
+    traces = {
+        e.source.source_id: e for e in evidence if e.source.source_type == "tempo"
+    }
+    matches = {}
+    for log in evidence:
+        if log.source.source_type not in ("loki", "elasticsearch"):
+            continue
+        meta = log.source.metadata
+        at = log.source.observed_at
+        trace = traces.get(meta.get("trace_id"))
+        if not trace or not meta.get("trace_id") or at is None:
+            continue
+        span = trace.source.metadata
+        if not span.get("error_name"):
+            continue
+        if (
+            span["service"] != meta.get("service")
+            or any(
+                k in meta and meta[k] != span[k]
+                for k in ("span_id", "http_status", "error_name")
+            )
+            or not span["started_at"] <= at.timestamp() <= span["ended_at"] + 1
+        ):
+            return []
+        if meta.get("error_name") or (meta.get("span_id") and meta.get("http_status")):
+            key = span["service"], span["operation"], span["error_name"]
+            matches[key] = [log, trace]
+    return next(iter(matches.values())) if len(matches) == 1 else []
+
+
 def verify_cause(
     context: InvestigationContext, evidence: tuple[Evidence, ...]
 ) -> Hypothesis | None:
@@ -209,12 +270,25 @@ def verify_cause(
         if e.source.source_type in ("loki", "elasticsearch")
         and e.source.metadata.get("diagnostic_fact")
     ]
-    if not logs:
+    failure = [] if logs else _request_failure(evidence)
+    if failure:
+        logs = [failure[0]]
+        span = failure[1].source.metadata
+        title = f"{span['error_name']} в {span['service']} · {span['operation']}"
+        explanation = (
+            f"В {span['service']} операция {span['operation']} завершилась "
+            f"HTTP {span['http_status']} ({span['error_name']}). "
+            "Запрос найден в журнале и трассировке во время роста 5xx."
+        )
+        cause = "request_failure"
+        pattern = rf"5xx|\bHTTP\s*{span['http_status']}\b"
+    elif not logs:
         return None
-    cause = logs[0].source.metadata["diagnostic_fact"]
-    if cause not in _CAUSES:
-        return None
-    pattern, title, explanation = _CAUSES[cause]
+    else:
+        cause = logs[0].source.metadata["diagnostic_fact"]
+        if cause not in _CAUSES:
+            return None
+        pattern, title, explanation = _CAUSES[cause]
     if not re.search(pattern, context.alert_summary, re.IGNORECASE):
         return None
     at = logs[0].source.observed_at
@@ -227,8 +301,12 @@ def verify_cause(
     required = {cause}
     related = []
     meta = logs[0].source.metadata
-    if cause in _DEPENDENCIES:
-        required = {_DEPENDENCIES[cause][2]}
+    dependency = "redis" if cause == "redis_connection" else cause
+    if failure:
+        required = {"http_5xx_rate"}
+        related = [failure[1]]
+    elif dependency in _DEPENDENCIES:
+        required = {_DEPENDENCIES[dependency][1]}
         related = [
             e
             for e in evidence
@@ -239,7 +317,7 @@ def verify_cause(
             return None
         span = related[0].source.metadata
         if (
-            span.get("operation_cause") != cause
+            span.get("operation_cause") != dependency
             or span.get("service") != meta["service"]
             or abs(at.timestamp() - span["ended_at"]) > 1
         ):
@@ -328,4 +406,7 @@ def verify_cause(
 
 
 def is_verified_cause(context: InvestigationContext, hypothesis: Hypothesis) -> bool:
-    return any(hypothesis.id == uuid5(context.investigation_id, key) for key in _CAUSES)
+    return any(
+        hypothesis.id == uuid5(context.investigation_id, key)
+        for key in (*_CAUSES, "request_failure")
+    )

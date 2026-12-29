@@ -184,6 +184,12 @@ async def _generate_proposal(
                 "id": str(item.id),
                 "summary": _clean(item.summary, 200),
                 "source_type": item.source.source_type,
+                **(
+                    {"excerpt": _clean(item.excerpt, 240)}
+                    if item.excerpt
+                    and item.source.source_type in ("loki", "elasticsearch")
+                    else {}
+                ),
             }
             for item in evidence[:100]
         ],

@@ -121,6 +121,21 @@ uv run --locked python -m pytest -q -s tests/integration/agent/test_repository_i
 В рекомендации появятся `Startup.cs`, `.env.example` и `src/config.ts`.
 Причина подтверждается логом, реестром релизов и метрикой доступности.
 
+Для прогона с живой Qwen запустите llama-server с окном 8192 на порту 8080.
+Затем выполните из корня проекта
+
+```sh
+AI_AGENT_LLM_CONTEXT_TOKENS=8192 AI_AGENT_LOG_LEVEL=WARNING \
+  uv run --locked python scripts/demo_investigation.py --repository
+```
+
+Сценарий использует временную PostgreSQL и локальный MCP по Streamable HTTP.
+Логи, метрики, реестр релизов и репозиторий учебные. Проверку локального
+каталога и запросы файлов окружения инициирует код агента. Qwen выбирает
+дальнейшие действия по JSON Schema. Поиск показывает только первый результат,
+`src/index.ts`. Проверка требует перехода в `src/config.ts`, трёх источников
+Evidence и статуса `completed`. При неудаче команда завершится с ошибкой.
+
 ### Пересмотр гипотезы с Qwen
 
 При работающем llama-server запустите в корне проекта

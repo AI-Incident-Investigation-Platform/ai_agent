@@ -22,7 +22,7 @@ from ai_agent.api.app import create_app
 from ai_agent.application.contracts import AIResultCallback, StartAIRequest
 from ai_agent.application.services.run_worker import RunWorker
 from ai_agent.core.config import Settings
-from ai_agent.mcp.safe_tools import SCHEMAS, source_schema
+from ai_agent.mcp.safe_tools import SCHEMAS, CodeSearchArgs, source_schema
 from ai_agent.persistence.checkpoints import (
     connect_checkpointer,
     investigation_checkpoint_config,
@@ -64,6 +64,7 @@ def run_terminal_demo(
         rag_calls = []
         schemas = dict(SCHEMAS)
         if deployed_source:
+            schemas["github_search_code"] = CodeSearchArgs
             schemas["github_get_file"] = source_schema(deployed_source)
 
         async def list_tools(_context, _params):

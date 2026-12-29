@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ai_agent.agent.code_evidence import code_evidence
+from ai_agent.agent.log_signals import log_lead
 from ai_agent.agent.verification import diagnostic_fact, trace_fact
 from ai_agent.domain.models import (
     Evidence,
@@ -128,6 +129,7 @@ def _matching_items(
         elif name == "get_trace":
             valid = (
                 source.source_id == arguments.get("trace_id")
+                and item.get("trace_id", source.source_id) == source.source_id
                 and bool(item.get("span_id"))
                 and _in_window(item.get("started_at"), window)
             )
@@ -269,6 +271,7 @@ def collect_evidence(
             service_ids = [UUID(requested_services[0])]
         else:
             service_ids = []
+        excerpt = None
         metadata = {}
         summary = f"{len(matched)} record(s) from {name}"
         complete = (
@@ -299,13 +302,20 @@ def collect_evidence(
                     fact[0]["previous_at"] = times[-2].timestamp()
             if fact:
                 metadata, summary = fact
+            elif name == "search_logs" and (lead := log_lead(matched[0])):
+                metadata, excerpt = lead
+                summary = (
+                    f"{metadata['service']}: {metadata.get('error_name', 'Ошибка')}"
+                )
+                if trace := metadata.get("trace_id"):
+                    summary += f" (trace_id={trace})"
         record = Evidence(
             id=UUID(evidence_id),
             investigation_id=context.investigation_id,
             source=source.model_copy(update={"metadata": metadata}),
             title=f"{name}: {source.source_type}",
             summary=summary,
-            excerpt=None,
+            excerpt=excerpt,
             service_ids=service_ids,
             hypothesis_ids=[],
             collected_at=collected_at,

@@ -175,3 +175,28 @@ def test_release_follow_up_reconsiders_finish_and_binds_service():
     assert action.arguments["service_id"] == str(state["context"].service_ids[0])
     state["observations"].append({"tool_name": tool})
     assert asyncio.run(decisions.decide(state)).kind == "finish"
+
+
+def test_model_gets_repeated_errors_as_one_lead_without_losing_evidence():
+    from ai_agent.agent.model_decisions import _group_logs
+
+    def log(i, service):
+        return {
+            "id": str(i),
+            "summary": "error",
+            "excerpt": f"bad item {i}",
+            "source": {
+                "source_type": "loki",
+                "metadata": {
+                    "service": service,
+                    "error_name": "UnseenFault",
+                    "trace_id": f"trace-{i}",
+                },
+            },
+        }
+
+    records = [log(1, "a"), log(2, "a"), log(3, "b")]
+    grouped = _group_logs(records)
+    assert [row["id"] for row in grouped] == ["3", "2"]
+    assert grouped[-1]["summary"] == "error ×2"
+    assert records[1]["summary"] == "error"

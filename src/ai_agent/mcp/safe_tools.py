@@ -339,6 +339,22 @@ class SafeToolExecutor:
             link = source.model_dump(mode="json")
             link["metadata"] = {}
             refs.append(link)
+        failure = {}
+        if name == "get_trace" and len(refs) == len(result.source_refs) == 1:
+            meta = result.source_refs[0].metadata
+            if "span_id" in meta and "status" in meta:
+                failure = {
+                    k: meta[k]
+                    for k in (
+                        "span_id",
+                        "status",
+                        "http.response.status_code",
+                        "error.code",
+                        "exception.type",
+                        "error.type",
+                    )
+                    if k in meta
+                }
         items = []
         item_bytes = 0
         truncated = result.truncated
@@ -349,6 +365,10 @@ class SafeToolExecutor:
                 and len(item["points"]) > 100
             ):
                 truncated = True
+            if failure and item.get("span_id") == failure["span_id"]:
+                if any(k in item and item[k] != v for k, v in failure.items()):
+                    raise ToolRejected("Conflicting span attributes")
+                item = {**item, **failure}
             if name == "github_get_file":
                 cleaned = {
                     k: item[k]

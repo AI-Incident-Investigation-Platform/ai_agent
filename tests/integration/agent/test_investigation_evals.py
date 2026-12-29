@@ -131,3 +131,94 @@ def test_incomplete_or_conflicting_sources_cannot_confirm_cause(
     assert outcome["status"] == "inconclusive"
     assert outcome["root_cause"] is None
     assert report["misses"] == 1
+
+
+@pytest.mark.parametrize(
+    ("case", "alert", "data"),
+    [
+        ("redis", "High5xxRate", {"db.system": "redis", "error.code": "ECONNREFUSED"}),
+        ("sql", "OrdersP95Latency", {"exception.type": "java.sql.SQLTimeoutException"}),
+        ("api", "Shipping5xxRate", {"error.type": "httpx.ReadTimeout"}),
+        (
+            "release",
+            "CheckoutServiceDown",
+            {
+                "error.type": "MissingEnvironmentVariable",
+                "setting": "DB_HOST",
+                "version": "v12",
+            },
+        ),
+    ],
+)
+def test_alert_without_instructions_and_structured_error(
+    monkeypatch, case, alert, data
+):
+    module = runpy.run_path(str(ROOT / "scripts/evaluate_investigations.py"))
+    original = Path.read_text
+
+    def change_log(self, *args, **kwargs):
+        raw = original(self, *args, **kwargs)
+        if self.name != "investigation_cases.json":
+            return raw
+        cases = json.loads(raw)
+        row = next(item for item in cases if item["id"] == case + "-verified")
+        row["alert"] = f"[FIRING:1] {alert}"
+        row["log"] = json.dumps(
+            {**data, "message": "Ошибка обработки запроса"}, ensure_ascii=False
+        )
+        return json.dumps(cases)
+
+    monkeypatch.setattr(Path, "read_text", change_log)
+    report = asyncio.run(module["evaluate"](False, 1, case + "-verified"))
+    assert report["passed"] == 1, report
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"span_id": "other-span"},
+        {"status": "OK"},
+        {"service_name": "elsewhere"},
+        {"trace_id": "foreign-id"},
+        {"http.response.status_code": 200},
+        {"error.code": "DIFFERENT"},
+        {"started_at": "2026-10-19T14:30:08Z"},
+        {"operation": ""},
+    ],
+)
+def test_unknown_error_needs_independent_matching_failure(monkeypatch, change):
+    module = runpy.run_path(str(ROOT / "scripts/evaluate_investigations.py"))
+    transport = module["FixtureTelemetry"]
+    original = transport.call
+
+    async def altered(self, name, args):
+        result = await original(self, name, args)
+        if name == "search_logs":
+            result.items[0]["message"] = '{"error.code":"VENDOR_846"}'
+        elif name == "get_trace":
+            result.items[0]["operation"] = "Invoice.Render"
+            for key in ("trace_id", "service_name", "started_at", "operation"):
+                if key in change:
+                    result.items[0][key] = change[key]
+            result.source_refs[0].metadata.update(
+                {
+                    "span_id": "span-1",
+                    "status": "ERROR",
+                    "http.response.status_code": 500,
+                    "error.code": "VENDOR_846",
+                    **change,
+                }
+            )
+        return result
+
+    monkeypatch.setattr(transport, "call", altered)
+    outcome = asyncio.run(module["evaluate"](False, 1, "redis-verified"))["cases"][0]
+    assert outcome["terminal_reason"] == "agent_finished"
+    if change:
+        assert outcome["status"] == "inconclusive"
+        assert outcome["root_cause"] is None
+    else:
+        assert outcome["status"] == "completed"
+        assert "VENDOR_846" in outcome["root_cause"]
+        assert "Invoice.Render" in outcome["root_cause"]

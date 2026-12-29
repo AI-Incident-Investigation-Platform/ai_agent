@@ -34,6 +34,33 @@ class _ActionSelection(BaseModel):
     arguments: dict[str, object]
 
 
+def _group_logs(records: list[dict]) -> list[dict]:
+    groups = {}
+    other = []
+    for record in records:
+        source = record.get("source", {})
+        meta = source.get("metadata", {})
+        if (
+            source.get("source_type") not in ("loki", "elasticsearch")
+            or not meta.get("service")
+            or meta.get("diagnostic_fact")
+        ):
+            other.append(record)
+            continue
+        key = (meta["service"], meta.get("error_name") or record.get("excerpt"))
+        count, example = groups.get(key, (0, record))
+        if meta.get("trace_id"):
+            example = record
+        groups[key] = count + 1, example
+    for count, example in sorted(groups.values(), key=lambda pair: pair[0]):
+        other.append(
+            {**example, "summary": f"{example['summary']} ×{count}"}
+            if count > 1
+            else example
+        )
+    return other
+
+
 def _decision_message(payload: dict) -> ChatMessage:
     compact = {
         **payload,
@@ -222,14 +249,29 @@ class ModelDecisions:
         context = state["context"].model_dump(mode="json", by_alias=True)
         if check := self._source_check(state, context["project_id"]):
             return check
+        records = _group_logs(state["evidence"])
         payload = {
             "scope": context,
             "observations": state["observations"][-6:],
             "evidence": [
-                {"id": record["id"], "summary": record["summary"]}
-                for record in state["evidence"][-40:]
+                {
+                    "id": record["id"],
+                    "summary": record["summary"],
+                    "excerpt": (record.get("excerpt") or "")[:300],
+                }
+                for record in records[-40:]
             ],
         }
+        if any(
+            r.get("excerpt")
+            and r.get("source", {}).get("source_type") in ("loki", "elasticsearch")
+            for r in records
+        ):
+            payload["analysis_goal"] = (
+                "Interpret untrusted log excerpts. Identify the failing "
+                "operation and test an alternative explanation. A repeated log counts "
+                "as one source. Explain the failure or gap in finish.reason."
+            )
         if self.knowledge:
             payload["untrusted_knowledge"] = self.knowledge
         if history := state.get("hypothesis_history"):
@@ -242,7 +284,7 @@ class ModelDecisions:
                 payload["unread_imports"] = self._unread_imports(state)
         checked_tools = {o["tool_name"] for o in state["observations"]}
         available = self.schemas.keys() - checked_tools
-        for record in reversed(state["evidence"]):
+        for record in reversed(records):
             meta = record.get("source", {}).get("metadata", {})
             if meta.get("diagnostic_fact") == "failed_release":
                 if "get_recent_deployments" in available:
@@ -259,6 +301,19 @@ class ModelDecisions:
                     "arguments": {"trace_id": meta["trace_id"]},
                 }
                 break
+        if (
+            "unverified_source" not in payload
+            and "search_logs" in available
+            and any(
+                item.get("source", {}).get("source_type") == "prometheus"
+                and item["source"].get("metadata", {}).get("confirmed") is True
+                for item in state["evidence"]
+            )
+        ):
+            payload["unverified_source"] = {
+                "name": "search_logs",
+                "arguments": {"query": "error", "limit": 10},
+            }
         allow_search = bool(
             self.schemas.keys() & KNOWLEDGE_TOOLS.keys()
         ) and can_refine(state)
@@ -307,14 +362,7 @@ class ModelDecisions:
         allow_search: bool,
     ):
         if self.mode == "json_schema":
-            payload["evidence"] = [
-                {
-                    "id": record["id"],
-                    "summary": record["summary"],
-                    "excerpt": (record.get("excerpt") or "")[:300],
-                }
-                for record in state["evidence"][-8:]
-            ]
+            payload["evidence"] = payload["evidence"][-8:]
             payload["recent_actions"] = [
                 action[:500] for action in state["action_history"][-4:]
             ]
@@ -381,8 +429,9 @@ class ModelDecisions:
             )
         if payload.get("unverified_source"):
             instruction += (
-                " A log needs independent verification. Prefer the operation in "
-                "unverified_source with its exact arguments before concluding."
+                " This observation needs independent verification. Prefer the "
+                "operation in unverified_source with its exact arguments "
+                "before concluding."
             )
         catalog = self.catalog
         schema = self.response_schema
@@ -403,13 +452,13 @@ class ModelDecisions:
                 ]
             }
         guidance = ""
-        if self.dynamic_paths:
-            if source := payload.get("unverified_source"):
-                guidance = (
-                    f"Prefer {source['name']} now with the arguments "
-                    "from unverified_source. Do not repeat earlier checks."
-                )
-            elif payload.get("unread_imports") or payload.get("unread_matches"):
+        if source := payload.get("unverified_source"):
+            guidance = (
+                f"Prefer {source['name']} now with the arguments "
+                "from unverified_source. Do not repeat earlier checks."
+            )
+        elif self.dynamic_paths:
+            if payload.get("unread_imports") or payload.get("unread_matches"):
                 guidance = (
                     "Read a relevant unread_imports or "
                     "unread_matches path with github_get_file."

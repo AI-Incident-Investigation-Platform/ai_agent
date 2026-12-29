@@ -189,6 +189,33 @@ class ModelDecisions:
             and (self.dynamic_paths or path in self.allowed_paths)
         ][:8]
 
+    def _release_leads(self, state, payload, setting, available):
+        if "query_prometheus" in available:
+            payload["unverified_source"] = {
+                "name": "query_prometheus",
+                "arguments": {
+                    "query_id": "service_up",
+                    "step_seconds": 60,
+                    "max_series": 1,
+                },
+            }
+            return
+        if "github_search_code" in available and setting:
+            payload["unverified_source"] = {
+                "name": "github_search_code",
+                "arguments": {"query": setting},
+            }
+            return
+        checked = {r["target"] for r in state.get("hypothesis_history", [])}
+        for obs in reversed(state["observations"]):
+            if obs["tool_name"] == "github_search_code":
+                payload["unread_matches"] = [
+                    path
+                    for path in obs.get("diagnostic", {}).get("matches", [])
+                    if path not in checked
+                ]
+                break
+
     async def decide(
         self, state: InvestigationState
     ) -> ActionDecision | FinishDecision:
@@ -217,14 +244,14 @@ class ModelDecisions:
         available = self.schemas.keys() - checked_tools
         for record in reversed(state["evidence"]):
             meta = record.get("source", {}).get("metadata", {})
-            if (
-                "get_recent_deployments" in available
-                and meta.get("diagnostic_fact") == "failed_release"
-            ):
-                payload["unverified_source"] = {
-                    "name": "get_recent_deployments",
-                    "arguments": {"limit": 1},
-                }
+            if meta.get("diagnostic_fact") == "failed_release":
+                if "get_recent_deployments" in available:
+                    payload["unverified_source"] = {
+                        "name": "get_recent_deployments",
+                        "arguments": {"limit": 1},
+                    }
+                elif self.dynamic_paths:
+                    self._release_leads(state, payload, meta.get("setting"), available)
                 break
             if "get_trace" in available and meta.get("trace_id"):
                 payload["unverified_source"] = {
@@ -375,10 +402,40 @@ class ModelDecisions:
                     not in KNOWLEDGE_TOOLS
                 ]
             }
+        guidance = ""
+        if self.dynamic_paths:
+            if source := payload.get("unverified_source"):
+                guidance = (
+                    f"Prefer {source['name']} now with the arguments "
+                    "from unverified_source. Do not repeat earlier checks."
+                )
+            elif payload.get("unread_imports") or payload.get("unread_matches"):
+                guidance = (
+                    "Read a relevant unread_imports or "
+                    "unread_matches path with github_get_file."
+                )
+            elif any(
+                item.get("source", {}).get("metadata", {}).get("diagnostic_fact")
+                == "failed_release"
+                for item in state["evidence"]
+            ):
+                guidance = (
+                    "No outstanding release checks. Finish "
+                    "if no further independent evidence is needed."
+                )
+            else:
+                guidance = (
+                    "For a startup failure, search_logs "
+                    "takes a short log keyword, never a metric expression."
+                )
         messages = [
             ChatMessage(
                 "system",
-                instruction + self.guidance + "\nTools: " + json.dumps(catalog),
+                instruction
+                + self.guidance
+                + "\nTools: "
+                + json.dumps(catalog)
+                + ("\n" + guidance if guidance else ""),
             ),
             _decision_message(payload),
         ]

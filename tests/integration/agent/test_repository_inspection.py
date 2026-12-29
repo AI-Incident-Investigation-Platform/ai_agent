@@ -100,6 +100,15 @@ def test_investigate_missing_setting(tmp_path):
             if action is None:
                 return ChatCompletion('{"kind":"finish","reason":"checked"}')
             name, args = action
+            if name in {
+                "get_recent_deployments",
+                "query_prometheus",
+                "github_search_code",
+            }:
+                assert payload["unverified_source"]["name"] == name
+                assert payload["unverified_source"]["arguments"] == args
+            if args.get("path") == "src/index.ts":
+                assert payload["unread_matches"] == ["src/index.ts"]
             return ChatCompletion(
                 json.dumps(
                     {

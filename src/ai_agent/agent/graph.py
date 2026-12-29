@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
 from time import time
@@ -29,7 +29,7 @@ from ai_agent.agent.replanning import retain_rejections, review_step
 from ai_agent.agent.state import InvestigationState, LLMProbeState
 from ai_agent.core.logging import timed_event
 from ai_agent.domain.models import ExecutionBudget, InvestigationContext
-from ai_agent.llm.errors import LLMError, LLMResponseError
+from ai_agent.llm.errors import LLMContextError, LLMError, LLMResponseError
 from ai_agent.llm.types import ChatMessage, ChatProvider
 from ai_agent.mcp.client import KNOWLEDGE_TOOLS
 from ai_agent.mcp.retrieval import KnowledgeQuery, KnowledgeSearch, can_refine
@@ -51,6 +51,7 @@ def build_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     verify_hypothesis: HypothesisVerifier | None = None,
     knowledge_search: KnowledgeSearch | None = None,
+    on_tool_start: Callable[[int, str], Awaitable[None]] | None = None,
 ):
     control = ExecutionControl(is_cancel_requested, clock)
 
@@ -133,6 +134,16 @@ def build_graph(
                 break
             except RunStopped as exc:
                 return {**exc.state_update(), "step": state["step"] + 1}
+            except LLMContextError:
+                return {
+                    "step": state["step"] + 1,
+                    "terminal_status": "inconclusive",
+                    "terminal_reason": "context_limit",
+                    "event_summaries": [
+                        *state["event_summaries"],
+                        "Model context limit reached",
+                    ],
+                }
             except LLMResponseError, ValueError, TypeError:
                 if attempt == 1:
                     return {
@@ -274,6 +285,12 @@ def build_graph(
     ) -> dict[str, object]:
         action = state["validated_action"]
         count = state["tool_calls_count"]
+        if on_tool_start:
+            try:
+                control.check(state)
+            except RunStopped as exc:
+                return exc.state_update()
+            await on_tool_start(len(state["observations"]) + 1, action["name"])
         with timed_event(
             logger,
             "mcp.call",
@@ -308,7 +325,19 @@ def build_graph(
                     "error": {"code": "tool_error", "message": "Tool execution failed"},
                 }
             observation = normalize_result(action, result, state["context"])
+            if (
+                action["name"]
+                in {"inspect_workspace", "github_search_code", "github_get_file"}
+                and observation["status"] in {"ok", "partial"}
+                and result.get("diagnostic")
+            ):
+                observation["diagnostic"] = result["diagnostic"]
             event["outcome"] = observation["status"]
+        observation.update(
+            duration_ms=round(event["duration_ms"]),
+            step=state["step"],
+            tool_calls_count=count,
+        )
         try:
             evidence = collect_evidence(
                 state["context"],

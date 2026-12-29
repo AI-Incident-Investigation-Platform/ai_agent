@@ -214,3 +214,44 @@ def test_cancel_after_result_preparation_writes_one_terminal_outcome(
             assert result == {"event_key": "result", "payload": row["result"]}
 
     asyncio.run(verify())
+
+
+@pytest.mark.parametrize("outcome", ["inconclusive", "canceled", "timed_out"])
+def test_restart_before_first_checkpoint(persisted_settings, outcome):
+    run = StartAIRequest.model_validate_json(EXAMPLE.read_text())
+    opened = []
+
+    class Model:
+        async def chat(self, messages, *, tools=None):
+            return ChatCompletion('{"kind":"finish","reason":"No sources available"}')
+
+    class EmptyMCP:
+        async def discover(self):
+            return ()
+
+    @asynccontextmanager
+    async def connect(_):
+        opened.append(True)
+        yield EmptyMCP()
+
+    async def verify():
+        worker = RunWorker(persisted_settings, model=Model(), open_mcp=connect)
+        registry = worker.registry
+        run_id = run.investigation_id
+        await registry.register(run, str(run_id))
+        async with registry.worker_session() as conn:
+            first, abandoned = await registry.claim(conn)
+            assert not abandoned
+            if outcome == "timed_out":
+                await conn.execute(
+                    "UPDATE ai_runs SET deadline_at = now() WHERE id = %s", (run_id,)
+                )
+        if outcome == "canceled":
+            await registry.request_cancel(run_id)
+        assert await worker.run_once()
+        row = await registry.read(run_id)
+        assert row["started_at"] == first["started_at"]
+        assert row["status"] == outcome
+        assert len(opened) == (1 if outcome == "inconclusive" else 0)
+
+    asyncio.run(verify())

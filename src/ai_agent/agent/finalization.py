@@ -13,9 +13,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ai_agent.agent.evidence import safe_source_refs
 from ai_agent.agent.execution import ExecutionControl, RunStopped
 from ai_agent.agent.replanning import open_questions
+from ai_agent.agent.source_inspection import setting_locations
 from ai_agent.agent.state import InvestigationState
+from ai_agent.agent.verification import is_verified_cause
 from ai_agent.application.contracts import AIResultCallback
 from ai_agent.domain.models import Evidence, Hypothesis, RCAReport, TimelineEntry
+from ai_agent.llm.errors import LLMContextError
 from ai_agent.llm.types import ChatMessage, ChatProvider
 
 _SECRET = re.compile(
@@ -220,6 +223,8 @@ async def _generate_proposal(
             return _parse_proposal(response.content, evidence, hypotheses)
         except RunStopped:
             raise
+        except LLMContextError:
+            return None
         except Exception:
             if attempt == 0:
                 messages.append(
@@ -377,12 +382,30 @@ async def finalize_investigation(
                     "занятых соединений возвращается к исходному значению."
                 ]
                 limitations = ["Исправление требует проверки на повторном запросе."]
-            elif root.id in {
-                uuid5(context.investigation_id, "db_pool_timeouts"),
-                uuid5(context.investigation_id, "pod_restarts"),
-            }:
+            elif is_verified_cause(context, root):
                 chain = [by_id[ref].summary for ref in root.evidence_ids]
                 limitations = ["Подтверждена только непосредственная причина сбоя."]
+                if root.id == uuid5(context.investigation_id, "failed_release"):
+                    ids = {str(item.id) for item in root_evidence}
+                    key = next(
+                        (
+                            raw["source"]["metadata"].get("setting")
+                            for raw in state["evidence"]
+                            if raw.get("id") in ids
+                            and raw["source"].get("metadata", {}).get("diagnostic_fact")
+                            == "failed_release"
+                        ),
+                        None,
+                    )
+                    locations = setting_locations(state.get("observations", []), key)
+                    if locations:
+                        remediation = [
+                            f"Проверьте передачу {key} в окружение релиза. "
+                            f"Сверьте с файлами {', '.join(locations)}."
+                        ]
+                        limitations.append(
+                            "Файлы проекта не подтверждают окружение процесса."
+                        )
         report = RCAReport(
             id=uuid5(NAMESPACE_URL, f"{context.investigation_id}:report"),
             incident_id=context.incident_id,

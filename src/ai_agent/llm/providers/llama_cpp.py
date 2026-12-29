@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 from ai_agent.core.config import Settings
 from ai_agent.core.logging import timed_event
 from ai_agent.llm.errors import (
+    LLMContextError,
     LLMHTTPError,
     LLMResponseError,
     LLMTimeoutError,
@@ -81,7 +82,9 @@ class LlamaCppProvider:
             try:
                 async with asyncio.timeout(self._settings.llm_timeout_seconds):
                     if self._client is not None:
-                        return await self._request(self._client, payload, event)
+                        return await self._request(
+                            self._client, payload, event, messages[-1]
+                        )
                     timeout = httpx.Timeout(
                         self._settings.llm_timeout_seconds,
                         connect=self._settings.llm_connect_timeout_seconds,
@@ -90,7 +93,7 @@ class LlamaCppProvider:
                         base_url=self._settings.llm_base_url.rstrip("/") + "/",
                         timeout=timeout,
                     ) as client:
-                        return await self._request(client, payload, event)
+                        return await self._request(client, payload, event, messages[-1])
             except (TimeoutError, httpx.TimeoutException) as exc:
                 raise LLMTimeoutError("Local inference request timed out") from exc
             except httpx.HTTPStatusError as exc:
@@ -134,9 +137,50 @@ class LlamaCppProvider:
         return result
 
     @staticmethod
+    async def _count_tokens(client: httpx.AsyncClient, payload: dict) -> int:
+        root = str(client.base_url).rstrip("/").removesuffix("/v1")
+        template = {k: payload[k] for k in ("messages", "tools") if k in payload}
+        response = await client.post(f"{root}/apply-template", json=template)
+        response.raise_for_status()
+        try:
+            prompt = response.json()["prompt"]
+            if not isinstance(prompt, str) or not prompt:
+                raise ValueError
+            response = await client.post(
+                f"{root}/tokenize",
+                json={"content": prompt, "add_special": False, "parse_special": True},
+            )
+            response.raise_for_status()
+            tokens = response.json()["tokens"]
+            if (
+                not isinstance(tokens, list)
+                or not tokens
+                or any(type(t) is not int for t in tokens)
+            ):
+                raise ValueError
+            return len(tokens)
+        except ValueError, KeyError, TypeError:
+            raise LLMResponseError("Invalid llama.cpp token count") from None
+
     async def _request(
-        client: httpx.AsyncClient, payload: dict[str, object], event: dict[str, object]
+        self,
+        client: httpx.AsyncClient,
+        payload: dict,
+        event: dict[str, object],
+        last: ChatMessage,
     ) -> ChatCompletion:
+        if limit := self._settings.llm_context_tokens:
+            available = limit - self._settings.llm_max_tokens
+            count = await self._count_tokens(client, payload)
+            compact = (
+                count > available and last.role == "user" and bool(last.compact_content)
+            )
+            if compact:
+                payload["messages"][-1]["content"] = last.compact_content
+                count = await self._count_tokens(client, payload)
+            event.update(prompt_tokens=count, context_compacted=compact)
+            if count > available:
+                raise LLMContextError("Prompt exceeds available context")
         response = await client.post("chat/completions", json=payload)
         event.update(
             status_code=response.status_code, response_bytes=len(response.content)

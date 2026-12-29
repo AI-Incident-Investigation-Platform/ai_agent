@@ -16,13 +16,14 @@ from ai_agent.core.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_TESTS = {
+    "repository": "test_live_repository",
     "replan": "test_live_replan",
     "rag": "test_live_rag_investigation",
     "live": "test_live_model_collects_mcp_evidence_and_writes_rca",
     "completed": "test_verified_demo_writes_completed_rca",
     "live-code": "test_live_model_investigates_payment_code",
 }
-LIVE_MODES = {"live", "live-code", "rag", "replan"}
+LIVE_MODES = {"repository", "live", "live-code", "rag", "replan"}
 
 
 def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
@@ -30,6 +31,7 @@ def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
         **os.environ,
         "AI_AGENT_TEST_POSTGRES_DSN": dsn,
         "AI_AGENT_TEST_RETAINED_SCHEMA": retained_schema,
+        "AI_AGENT_RUN_LIVE_REPOSITORY": "1" if mode == "repository" else "0",
         "AI_AGENT_RUN_LIVE_LLM": "1" if mode == "live" else "0",
         "AI_AGENT_RUN_LIVE_CODE": "1" if mode == "live-code" else "0",
         "AI_AGENT_RUN_LIVE_RAG": "1" if mode == "rag" else "0",
@@ -37,7 +39,10 @@ def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
     }
     if mode in DEMO_TESTS:
         test = DEMO_TESTS[mode]
-        module = "test_replanning" if mode == "replan" else "test_live_investigation"
+        module = {
+            "replan": "test_replanning",
+            "repository": "test_live_repository",
+        }.get(mode, "test_live_investigation")
         args = [
             "-s",
             f"tests/integration/application/{module}.py::{test}",
@@ -141,6 +146,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Локальный прогон AI-расследования")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--repository",
+        dest="mode",
+        action="store_const",
+        const="repository",
+        help="проверка релиза, переменных окружения и импортов с Qwen и MCP",
+    )
+    mode.add_argument(
         "--replan",
         dest="mode",
         action="store_const",
@@ -190,7 +202,7 @@ if __name__ == "__main__":
     if args.keep and args.mode not in DEMO_TESTS:
         parser.error(
             "--keep используется только вместе с --live, --completed, "
-            "--live-code, --rag или --replan"
+            "--live-code, --rag, --repository или --replan"
         )
     if args.mode == "rag":
         if find_spec("qdrant_client") is None:

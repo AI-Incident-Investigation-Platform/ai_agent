@@ -101,6 +101,15 @@ def test_readiness_requires_run_registry_outbox_and_checkpoint_tables():
                 assert response.status_code == 200
                 assert response.json() == {"status": "ready"}
 
+                db.execute(
+                    sql.SQL("ALTER TABLE {}.ai_runs DROP COLUMN skill_snapshot").format(
+                        schema
+                    )
+                )
+                assert client.get("/ready").status_code == 503
+                asyncio.run(migrate_runs(settings))
+                assert client.get("/ready").status_code == 200
+
                 for table in ("ai_callback_outbox", "checkpoint_writes"):
                     db.execute(
                         sql.SQL(

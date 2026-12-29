@@ -32,11 +32,16 @@ async def readiness(request: Request) -> dict[str, str]:
         with fail_after(_READY_TIMEOUT_SECONDS):
             async with connect_storage(settings) as db:
                 cursor = await db.execute(
-                    """SELECT count(*) = %s AS ready
+                    """SELECT count(*) = %s AND EXISTS (
+                           SELECT 1 FROM information_schema.columns
+                           WHERE table_schema = %s AND table_name = 'ai_runs'
+                             AND column_name = 'skill_snapshot'
+                       ) AS ready
                        FROM pg_catalog.pg_tables
                        WHERE schemaname = %s AND tablename = ANY(%s::name[])""",
                     (
                         len(_REQUIRED_TABLES),
+                        settings.checkpoint_schema,
                         settings.checkpoint_schema,
                         list(_REQUIRED_TABLES),
                     ),

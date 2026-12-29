@@ -18,3 +18,7 @@ class LLMHTTPError(LLMError):
 
 class LLMResponseError(LLMError):
     pass
+
+
+class LLMContextError(LLMResponseError):
+    pass

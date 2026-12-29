@@ -41,6 +41,8 @@ def search_knowledge(
     with KnowledgeIndex(path, models) as index:
         if backend:
             index.sync(snapshot, deadline=deadline)
+            if monotonic() >= deadline:
+                raise TimeoutError
         result = index.call(
             scope,
             name,
@@ -77,7 +79,8 @@ def _lookup(settings: Settings, context: InvestigationContext) -> list[dict]:
         context.environment_id,
         settings.rag_access,
         context.incident_id,
-        tuple(context.service_ids) if backend else None,
+        tuple(context.service_ids),
+        include_unscoped=not backend,
     )
     hints = []
     with httpx.Client(timeout=1, trust_env=False) as http:

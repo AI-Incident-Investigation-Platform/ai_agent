@@ -1,0 +1,19 @@
+{
+  "project_id": "55555555-5555-4555-8555-555555555555",
+  "environment_id": "66666666-6666-4666-8666-666666666666",
+  "documents": [],
+  "reviews": [
+    {
+      "project_id": "55555555-5555-4555-8555-555555555555",
+      "environment_id": "66666666-6666-4666-8666-666666666666",
+      "service_ids": ["77777777-7777-4777-8777-777777777777"],
+      "incident_id": "bbbbbbbb-bbbb-4bbb-8bbb-000000000001",
+      "investigation_id": "bbbbbbbb-bbbb-4bbb-8bbb-000000000002",
+      "review_id": "bbbbbbbb-bbbb-4bbb-8bbb-000000000003",
+      "version": 1,
+      "decision": "confirmed",
+      "symptom": "payment-service HTTP 500 spike",
+      "root_cause": "Длинные транзакции заняли пул соединений PostgreSQL."
+    }
+  ]
+}

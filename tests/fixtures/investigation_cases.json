@@ -162,5 +162,93 @@
       ]
     },
     "history": "An earlier orders outage was caused by Redis refusing connections."
+  },
+  {
+    "id": "redis-verified",
+    "alert": "Cache HTTP 500. Check logs, get_trace using trace_id from the log, and http_5xx_rate.",
+    "query": "error",
+    "source": "redis-log",
+    "log": "HTTP 500: Redis connection refused",
+    "trace_id": "trace-redis-1234",
+    "spans": [
+      {
+        "span_id": "span-1",
+        "operation": "redis.connect",
+        "service_name": "demo",
+        "started_at": "2026-10-19T14:35:07.980Z",
+        "duration_ms": 20
+      }
+    ],
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        8
+      ]
+    }
+  },
+  {
+    "id": "sql-verified",
+    "alert": "Orders HTTP 504 latency. Check logs, get_trace using trace_id from the log, and http_p95_latency.",
+    "query": "error",
+    "source": "sql-log",
+    "log": "HTTP 504: PostgreSQL statement timeout",
+    "trace_id": "trace-sql-1234",
+    "spans": [
+      {
+        "span_id": "span-1",
+        "operation": "postgresql.select",
+        "service_name": "demo",
+        "started_at": "2026-10-19T14:35:04.500Z",
+        "duration_ms": 3500
+      }
+    ],
+    "metrics": {
+      "http_p95_latency": [
+        100,
+        3600
+      ]
+    }
+  },
+  {
+    "id": "api-verified",
+    "alert": "Shipping HTTP 502. Check logs, get_trace using trace_id from the log, and http_5xx_rate.",
+    "query": "error",
+    "source": "api-log",
+    "log": "HTTP 502: upstream API timeout",
+    "trace_id": "trace-api-1234",
+    "spans": [
+      {
+        "span_id": "span-1",
+        "operation": "http.client.request",
+        "service_name": "demo",
+        "started_at": "2026-10-19T14:35:05.000Z",
+        "duration_ms": 3000
+      }
+    ],
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        8
+      ]
+    }
+  },
+  {
+    "id": "release-verified",
+    "alert": "Checkout unavailable after deploy. Check logs, get_recent_deployments and service_up.",
+    "query": "startup",
+    "source": "release-log",
+    "log": "Startup failed: missing DB_HOST [version=v12]",
+    "deployment": {
+      "service_name": "demo",
+      "version": "v12",
+      "status": "failed",
+      "deployed_at": "2026-10-19T14:34:58Z"
+    },
+    "metrics": {
+      "service_up": [
+        1,
+        0
+      ]
+    }
   }
 ]

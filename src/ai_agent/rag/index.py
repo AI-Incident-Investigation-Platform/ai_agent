@@ -28,6 +28,7 @@ class Scope:
     access: frozenset[Literal["docs", "incidents"]]
     incident_id: UUID | None = None
     service_ids: tuple[UUID, ...] | None = None
+    include_unscoped: bool = False
 
 
 class Search(ContractModel):
@@ -115,6 +116,8 @@ class KnowledgeIndex:
                     break
         stale = existing - desired.keys()
         new = desired.keys() - existing
+        if stale:
+            self.client.delete(_COLLECTION, points_selector=list(stale))
         for key in sorted(new):
             if deadline is not None and monotonic() >= deadline:
                 raise TimeoutError
@@ -132,8 +135,6 @@ class KnowledgeIndex:
                 _COLLECTION,
                 points=[models.PointStruct(id=key, vector=vector, payload=payload)],
             )
-        if stale:
-            self.client.delete(_COLLECTION, points_selector=list(stale))
         return {"indexed": len(new), "removed": len(stale), "total": len(desired)}
 
     def call(
@@ -168,17 +169,19 @@ class KnowledgeIndex:
             ],
             must_not=_matches(source_id=scope.incident_id) if scope.incident_id else [],
         )
+        allowed = []
         if scope.service_ids is not None:
-            where.must.append(
+            allowed.append(
                 models.FieldCondition(
                     key="service_ids",
                     match=models.MatchAny(any=list(map(str, scope.service_ids))),
                 )
             )
-        else:
-            where.must.append(
+        if scope.service_ids is None or scope.include_unscoped:
+            allowed.append(
                 models.IsEmptyCondition(is_empty=models.PayloadField(key="service_ids"))
             )
+        where.must.append(models.Filter(should=allowed))
         hits = self.client.query_points(
             _COLLECTION,
             query=self.encoder.embed(request.query, query=True),

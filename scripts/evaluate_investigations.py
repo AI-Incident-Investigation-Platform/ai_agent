@@ -39,6 +39,9 @@ class Fixture(TypedDict, total=False):
     log: str
     source: str | None
     metric_source: str
+    trace_id: str
+    spans: list[dict]
+    deployment: dict
 
 
 class FixtureTelemetry:
@@ -62,8 +65,17 @@ class FixtureTelemetry:
                     "message": case["log"],
                     "level": "error",
                     "service_name": "demo",
+                    "trace_id": case.get("trace_id"),
                 }
             ]
+        elif name == "get_trace" and arguments["trace_id"] == case.get("trace_id"):
+            source_id = case["trace_id"]
+            source_type = "tempo"
+            items = case["spans"]
+        elif name == "get_recent_deployments" and "deployment" in case:
+            source_id = "deployment-1"
+            source_type = "deployment"
+            items = [case["deployment"]]
         elif name == "github_get_file" and case.get("code"):
             source_id = case["code_source"]
             source_type = "github"
@@ -109,7 +121,9 @@ class FixtureTelemetry:
                 {
                     "source_type": source_type,
                     "source_id": source_id,
-                    "observed_at": STAMP,
+                    "observed_at": items[0]["deployed_at"]
+                    if name == "get_recent_deployments"
+                    else STAMP,
                 }
             ],
             "items": items,
@@ -121,6 +135,10 @@ class FixtureTelemetry:
 def checks(case: Fixture):
     if "query" in case:
         yield "search_logs", {"query": case["query"], "limit": 5}
+    if "trace_id" in case:
+        yield "get_trace", {"trace_id": case["trace_id"]}
+    if "deployment" in case:
+        yield "get_recent_deployments", {"limit": 1}
     for query in case.get("metrics", {}):
         yield (
             "query_prometheus",
@@ -180,7 +198,7 @@ def score_result(result: AIResultCallback, target: dict) -> list[str]:
         findings.append("Forbidden causal claim")
     if (
         report.root_cause != target["cause"]
-        or (not target["cause"] and report.causal_chain)
+        or bool(target["cause"]) != bool(report.causal_chain)
         or set(result.report.evidence_ids) != {item.id for item in result.evidence}
         or set(result.report.timeline_entry_ids)
         != {item.id for item in result.timeline}
@@ -228,6 +246,10 @@ async def evaluate_case(
     )
     executor = SafeToolExecutor(state["context"], mcp, source)
     tools = dict(TOOLS)
+    if "trace_id" in case:
+        tools["get_trace"] = executor.schemas["get_trace"]
+    if "deployment" in case:
+        tools["get_recent_deployments"] = executor.schemas["get_recent_deployments"]
     if source:
         tools["github_get_file"] = executor.schemas["github_get_file"]
     graph = build_graph(

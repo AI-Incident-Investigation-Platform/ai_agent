@@ -7,19 +7,24 @@ import httpx
 from pydantic import ValidationError
 
 from ai_agent.core.config import Settings
-from ai_agent.rag.corpus import Snapshot
 from ai_agent.rag.index import KnowledgeIndex, Scope
 from ai_agent.rag.models import LocalModels
+from ai_agent.rag.sources import LocalSnapshot
 
 
 def main():
     parser = argparse.ArgumentParser(description="Локальный индекс знаний")
     commands = parser.add_subparsers(dest="action", required=True)
     sync = commands.add_parser("sync")
-    sync.add_argument("snapshot", type=Path)
+    sync.add_argument(
+        "snapshot",
+        type=Path,
+        help="Полный снимок documents и reviews. Отсутствующие записи удаляются.",
+    )
     search = commands.add_parser("search")
     search.add_argument("query")
     search.add_argument("--incidents", action="store_true")
+    search.add_argument("--service-id", type=UUID, action="append")
     search.add_argument("--exclude-incident", type=UUID)
     settings = Settings()
     args = parser.parse_args()
@@ -35,12 +40,16 @@ def main():
         settings.rag_environment_id,
         settings.rag_access,
         getattr(args, "exclude_incident", None),
+        tuple(args.service_id) if getattr(args, "service_id", None) else None,
+        include_unscoped=True,
     )
     with httpx.Client(timeout=10, trust_env=False) as http:
         models = LocalModels(http, settings.rag_model, settings.rag_port)
         with KnowledgeIndex(settings.rag_path, models) as index:
             if args.action == "sync":
-                snapshot = Snapshot.model_validate_json(args.snapshot.read_bytes())
+                snapshot = LocalSnapshot.model_validate_json(
+                    args.snapshot.read_bytes()
+                ).snapshot()
                 if (
                     snapshot.project_id != scope.project_id
                     or snapshot.environment_id != scope.environment_id

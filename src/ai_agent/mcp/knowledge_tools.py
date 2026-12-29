@@ -36,7 +36,8 @@ class KnowledgeTools:
             context.environment_id,
             settings.rag_access if permitted else frozenset(),
             context.incident_id,
-            tuple(context.service_ids) if backend else None,
+            tuple(context.service_ids),
+            include_unscoped=not backend,
         )
 
     def descriptors(self) -> list[types.Tool]:

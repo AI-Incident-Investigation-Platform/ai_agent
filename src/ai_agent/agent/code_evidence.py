@@ -1,8 +1,10 @@
 import ast
 import re
 from datetime import datetime
+from hashlib import sha256
 from uuid import uuid5
 
+from ai_agent.agent.source_inspection import python_call_target, typescript_site
 from ai_agent.domain.models import Evidence, InvestigationContext, SourceLink
 
 
@@ -168,6 +170,7 @@ def code_evidence(
     result: dict,
     source: SourceLink,
     collected_at: datetime,
+    frames: tuple[str, ...] = (),
 ) -> Evidence | None:
     if (
         len(context.service_ids) != 1
@@ -191,11 +194,7 @@ def code_evidence(
     ):
         return None
     content = item["content_excerpt"]
-    if not args["path"].endswith(".py") or len(content.encode()) > 100000:
-        return None
-    try:
-        tree = ast.parse(content)
-    except SyntaxError, ValueError, RecursionError:
+    if len(content.encode()) > 100000:
         return None
     repo, ref, path = args["repository"], args["ref"], args["path"]
     prefix = f"{repo}/{ref}/{path}#L"
@@ -205,25 +204,61 @@ def code_evidence(
     if not anchor:
         return None
     line = int(anchor[1])
-    for fn in _functions(tree):
-        if fn.decorator_list or not fn.lineno <= line <= fn.end_lineno:
-            continue
-        delegation = _delegation(tree, fn, path, line)
-        variable = delegation or _early_return(fn, line)
-        if variable:
-            break
+    location = f"{path}:{line}"
+    if path.endswith((".ts", ".tsx")):
+        raised, target = typescript_site(path, content, line)
+    elif path.endswith(".py"):
+        try:
+            tree = ast.parse(content)
+        except SyntaxError, ValueError, RecursionError:
+            return None
+        names = [
+            node.exc.func.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Raise)
+            and node.lineno == line
+            and isinstance(node.exc, ast.Call)
+            and isinstance(node.exc.func, ast.Name)
+        ]
+        raised = names[0] if len(names) == 1 else None
+        target = python_call_target(path, tree, line)
     else:
         return None
-    location = f"{path}:{line}"
     metadata = {"revision": ref}
-    if delegation:
-        metadata.update(delegate=variable, path=path)
-        summary = f"{location} передаёт вызов в {variable} без захвата соединения"
-        excerpt = None
+    excerpt = None
+    if location in frames and raised and re.fullmatch(r"[a-zA-Z_]\w{0,119}", raised):
+        statement = (
+            content.replace("\r\n", "\n").replace("\r", "\n").split("\n")[line - 1]
+        )
+        metadata.update(
+            raised=raised,
+            frame=location,
+            line_hash=sha256(statement.encode()).hexdigest(),
+        )
+        summary = f"{location} — создание исключения {raised} (ревизия {ref})"
+    elif target and location in frames:
+        metadata.update(frame=location, call_target=target)
+        summary = f"{location} вызывает функцию из {target}"
+    elif path.endswith(".py"):
+        for fn in _functions(tree):
+            if fn.decorator_list or not fn.lineno <= line <= fn.end_lineno:
+                continue
+            delegation = _delegation(tree, fn, path, line)
+            variable = delegation or _early_return(fn, line)
+            if variable:
+                break
+        else:
+            return None
+        if delegation:
+            metadata.update(delegate=variable, path=path)
+            summary = f"{location} передаёт вызов в {variable} без захвата соединения"
+            excerpt = None
+        else:
+            metadata["location"] = location
+            summary = f"{location} — ранний возврат обходит освобождение соединения"
+            excerpt = f"return {variable}"
     else:
-        metadata["location"] = location
-        summary = f"{location} — ранний возврат обходит освобождение соединения"
-        excerpt = f"return {variable}"
+        return None
     if source.url and (
         source.url.path != f"/{repo}/blob/{ref}/{path}"
         or source.url.fragment != f"L{line}"
@@ -240,3 +275,84 @@ def code_evidence(
         hypothesis_ids=[],
         collected_at=collected_at,
     )
+
+
+def added_line_hash(patch: str, line: int) -> str | None:
+    old = new = position = 0
+    digest = None
+    for row in patch.splitlines():
+        if row.startswith("@@"):
+            header = re.fullmatch(
+                r"@@ -\d{1,8}(?:,(\d{1,8}))? \+(\d{1,8})(?:,(\d{1,8}))? @@.*", row
+            )
+            if not header or old or new or int(header[2]) < position:
+                return None
+            old, position, new = (
+                int(header[1] or 1),
+                int(header[2]),
+                int(header[3] or 1),
+            )
+        elif row.startswith(("+", "-", " ")):
+            if row.startswith("+") and position == line:
+                digest = sha256(row[1:].encode()).hexdigest()
+            if not row.startswith("+"):
+                old -= 1
+            if not row.startswith("-"):
+                new -= 1
+                position += 1
+            if min(old, new) < 0:
+                return None
+        elif row != r"\ No newline at end of file":
+            return None
+    return digest if not old and not new else None
+
+
+def comparison_evidence(
+    context: InvestigationContext,
+    args: dict,
+    result: dict,
+    source: SourceLink,
+    existing: list[dict],
+    collected_at: datetime,
+) -> Evidence | None:
+    if (
+        result["status"] != "ok"
+        or result.get("truncated") is not False
+        or result.get("error")
+        or len(result["items"]) != 1
+        or args.get("project_id") != str(context.project_id)
+    ):
+        return None
+    change = result["items"][0]
+    if not isinstance(change, dict) or not all(
+        isinstance(change.get(k), str)
+        for k in ("head", "base", "line_hash", "repository")
+    ):
+        return None
+    frame = f"{args.get('path')}:{args.get('line')}"
+    for entry in existing:
+        meta = entry["source"]["metadata"]
+        if (
+            entry["source"]["source_type"] == "github"
+            and meta.get("raised")
+            and meta.get("frame") == frame
+            and meta.get("revision") == change["head"]
+            and meta.get("line_hash") == change["line_hash"]
+            and entry["source"]["source_id"].startswith(change["repository"] + "/")
+        ):
+            site = Evidence.model_validate(entry)
+            return site.model_copy(
+                update={
+                    "id": uuid5(site.id, "diff:" + change["base"]),
+                    "source": source.model_copy(
+                        update={"metadata": {"compared_site": str(site.id)}}
+                    ),
+                    "title": f"Сравнение версий для {frame}",
+                    "summary": (
+                        f"Строка {frame} добавлена в сравнении "
+                        f"{change['base']} → {change['head']}"
+                    ),
+                    "collected_at": collected_at,
+                }
+            )
+    return None

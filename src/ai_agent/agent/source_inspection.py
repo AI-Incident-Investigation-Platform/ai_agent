@@ -183,3 +183,104 @@ def setting_locations(observations: list[dict], key: str | None) -> list[str]:
             if key in facts.get("references", []) or key in facts.get("present", []):
                 locations.append(path)
     return list(dict.fromkeys(locations))[:3]
+
+
+def _ts_nodes(root):
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(reversed(node.named_children))
+
+
+def typescript_site(path: str, text: str, line: int) -> tuple[str | None, str | None]:
+    import tree_sitter_typescript as ts
+    from tree_sitter import Language, Parser
+
+    language = ts.language_tsx() if path.endswith(".tsx") else ts.language_typescript()
+    root = Parser(Language(language)).parse(text.encode()).root_node
+    if root.has_error:
+        return None, None
+    bindings = {}
+    calls, raised = [], []
+    shadowed = set()
+    for node in _ts_nodes(root):
+        if node.type == "import_statement":
+            source = node.child_by_field_name("source")
+            if not source:
+                continue
+            link = source.text.decode()[1:-1]
+            target = (
+                _relative_import(PurePosixPath(path), link)
+                if link.startswith(("./", "../"))
+                else None
+            )
+            for spec in _ts_nodes(node):
+                if spec.type == "import_specifier":
+                    local = spec.child_by_field_name(
+                        "alias"
+                    ) or spec.child_by_field_name("name")
+                    if local:
+                        bindings.setdefault(local.text, []).append(target)
+        if node.type in {
+            "variable_declarator",
+            "function_declaration",
+            "required_parameter",
+            "optional_parameter",
+        }:
+            binding = node.child_by_field_name("name") or node.child_by_field_name(
+                "pattern"
+            )
+            if binding:
+                shadowed.add(binding.text)
+        if node.start_point.row + 1 != line:
+            continue
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            if fn and fn.type == "identifier":
+                calls.append(fn.text)
+        if node.type == "throw_statement" and node.named_child_count == 1:
+            expr = node.named_children[0]
+            constructor = expr.child_by_field_name("constructor")
+            if (
+                expr.type == "new_expression"
+                and constructor
+                and constructor.type == "identifier"
+            ):
+                raised.append(constructor.text.decode())
+    targets = [
+        p for name in calls if name not in shadowed for p in bindings.get(name, [])
+    ]
+    return (
+        raised[0] if len(raised) == 1 else None,
+        targets[0] if len(targets) == 1 else None,
+    )
+
+
+def python_call_target(path: str, tree: ast.Module, line: int) -> str | None:
+    calls = {
+        node.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.lineno == line
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg):
+            calls.discard(node.arg)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            calls.discard(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            calls.discard(node.name)
+    targets = []
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                if (alias.asname or alias.name) in calls:
+                    targets.extend(
+                        _python_imports(
+                            PurePosixPath(path),
+                            ast.Module(body=[node], type_ignores=[]),
+                        )
+                    )
+    return targets[0] if len(targets) == 1 else None

@@ -40,7 +40,15 @@ def review_step(step: int, action: dict, new: list[dict]) -> Review:
     for record in new:
         meta = record["source"]["metadata"]
         fact = meta.get("diagnostic_fact")
-        if name == "github_get_file" and meta.get("delegate"):
+        if name == "github_get_file" and meta.get("call_target"):
+            review.update(
+                check=f"Явное создание исключения в {record['title']}",
+                outcome="rejected",
+                reason=record["summary"],
+                follow_up=meta["call_target"],
+            )
+            review["evidence_against"].append(record["id"])
+        elif name == "github_get_file" and meta.get("delegate"):
             review.update(
                 check=f"Прямой захват соединения в {record['title']}",
                 outcome="rejected",

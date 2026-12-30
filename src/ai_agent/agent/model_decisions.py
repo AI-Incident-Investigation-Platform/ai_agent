@@ -204,8 +204,13 @@ class ModelDecisions:
     def _unread_imports(self, state: InvestigationState) -> list[str]:
         history = state["hypothesis_history"]
         checked = {r["target"] for r in history}
-        candidates = [r["follow_up"] for r in history if r["follow_up"]]
-        if self.dynamic_paths:
+        candidates = []
+        for record in state["evidence"]:
+            meta = record.get("source", {}).get("metadata", {})
+            for frame in meta.get("frames", "").splitlines():
+                candidates.append(frame.rsplit(":", 1)[0])
+        candidates.extend(r["follow_up"] for r in history if r["follow_up"])
+        if self.dynamic_paths and not candidates:
             for obs in reversed(state["observations"]):
                 if obs["tool_name"] == "github_get_file":
                     candidates.extend(obs.get("diagnostic", {}).get("imports", []))
@@ -227,10 +232,13 @@ class ModelDecisions:
                 },
             }
             return
-        if "github_search_code" in available and setting:
+        self._symbol_leads(state, payload, setting, available)
+
+    def _symbol_leads(self, state, payload, symbol, available):
+        if "github_search_code" in available and symbol:
             payload["unverified_source"] = {
                 "name": "github_search_code",
-                "arguments": {"query": setting},
+                "arguments": {"query": symbol},
             }
             return
         checked = {r["target"] for r in state.get("hypothesis_history", [])}
@@ -303,6 +311,23 @@ class ModelDecisions:
                 break
         if (
             "unverified_source" not in payload
+            and "query_prometheus" in available
+            and any(
+                item.get("source", {}).get("source_type") == "tempo"
+                and item["source"]["metadata"].get("http_status")
+                for item in state["evidence"]
+            )
+        ):
+            payload["unverified_source"] = {
+                "name": "query_prometheus",
+                "arguments": {
+                    "query_id": "http_5xx_rate",
+                    "step_seconds": 60,
+                    "max_series": 1,
+                },
+            }
+        if (
+            "unverified_source" not in payload
             and "search_logs" in available
             and any(
                 item.get("source", {}).get("source_type") == "prometheus"
@@ -314,6 +339,32 @@ class ModelDecisions:
                 "name": "search_logs",
                 "arguments": {"query": "error", "limit": 10},
             }
+        if (
+            self.dynamic_paths
+            and not payload.get("unverified_source")
+            and not payload.get("unread_imports")
+        ):
+            for record in reversed(records):
+                meta = record.get("source", {}).get("metadata", {})
+                if (
+                    meta.get("trace_id")
+                    and not meta.get("frames")
+                    and meta.get("error_name")
+                ):
+                    symbol = meta["error_name"].split(".")[-1]
+                    if symbol.isidentifier() and 2 <= len(symbol) <= 80:
+                        self._symbol_leads(state, payload, symbol, available)
+                    break
+        if "unverified_source" not in payload and "github_compare_commits" in available:
+            for record in reversed(records):
+                meta = record.get("source", {}).get("metadata", {})
+                if meta.get("raised"):
+                    path, line = meta["frame"].rsplit(":", 1)
+                    payload["unverified_source"] = {
+                        "name": "github_compare_commits",
+                        "arguments": {"path": path, "line": int(line)},
+                    }
+                    break
         allow_search = bool(
             self.schemas.keys() & KNOWLEDGE_TOOLS.keys()
         ) and can_refine(state)
@@ -423,7 +474,7 @@ class ModelDecisions:
         )
         if payload.get("unread_imports"):
             instruction += (
-                " A checked file delegates to an unread module. Prefer "
+                " A stack frame or import points to an unread module. Prefer "
                 "github_get_file for a relevant path in unread_imports. "
                 "Do not repeat a previous check."
             )

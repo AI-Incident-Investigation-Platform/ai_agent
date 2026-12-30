@@ -8,7 +8,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ai_agent.agent.code_evidence import code_evidence
+from ai_agent.agent.code_evidence import code_evidence, comparison_evidence
 from ai_agent.agent.log_signals import log_lead
 from ai_agent.agent.verification import diagnostic_fact, trace_fact
 from ai_agent.domain.models import (
@@ -21,6 +21,7 @@ from ai_agent.domain.models import (
 
 _SOURCE_TYPES = {
     "github_get_file": {"github"},
+    "github_compare_commits": {"github"},
     "search_logs": {"elasticsearch", "loki"},
     "query_prometheus": {"prometheus"},
     "get_trace": {"tempo"},
@@ -181,14 +182,28 @@ def collect_evidence(
             "investigation_id"
         ) != str(context.investigation_id):
             return evidence
-    elif name == "github_get_file":
+    elif name in {"github_get_file", "github_compare_commits"}:
         if len(result["source_refs"]) != 1:
             return evidence
         try:
             source = SourceLink.model_validate(result["source_refs"][0])
             if source.source_type != "github" or not _valid_source(source, context):
                 return evidence
-            code = code_evidence(context, arguments, result, source, collected_at)
+            if name == "github_compare_commits":
+                code = comparison_evidence(
+                    context, arguments, result, source, existing, collected_at
+                )
+            else:
+                frames = tuple(
+                    frame
+                    for entry in existing
+                    for frame in entry["source"]["metadata"]
+                    .get("frames", "")
+                    .splitlines()
+                )
+                code = code_evidence(
+                    context, arguments, result, source, collected_at, frames
+                )
         except ValidationError:
             return evidence
         if code and all(item["id"] != str(code.id) for item in existing):

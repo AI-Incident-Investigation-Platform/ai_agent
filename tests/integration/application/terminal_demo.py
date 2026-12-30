@@ -67,10 +67,21 @@ def run_terminal_demo(
             schemas["github_search_code"] = CodeSearchArgs
             schemas["github_get_file"] = source_schema(deployed_source)
 
+        wire_schemas = {
+            name: schema.model_json_schema() for name, schema in schemas.items()
+        }
+        if "github_compare_commits" in tool_names:
+            catalog = json.loads(
+                (EXAMPLE.parents[1] / "mcp/tool-catalog.json").read_text()
+            )
+            wire_schemas["github_compare_commits"] = catalog["tools"][
+                "github_compare_commits"
+            ]["inputSchema"]
+
         async def list_tools(_context, _params):
             return types.ListToolsResult(
                 tools=[
-                    types.Tool(name=name, inputSchema=schemas[name].model_json_schema())
+                    types.Tool(name=name, inputSchema=wire_schemas[name])
                     for name in tool_names
                 ]
                 + (knowledge_tools.descriptors() if knowledge_tools else [])
@@ -211,7 +222,8 @@ def run_terminal_demo(
             ):
                 if review["outcome"] == "rejected":
                     print(f"Отклонено · {review['check']} · {review['reason']}")
-                    print(f"Вопрос на шаге {review['step']} · {review['question']}")
+                    if review["question"]:
+                        print(f"Вопрос на шаге {review['step']} · {review['question']}")
             if knowledge_tools:
                 assert 2 <= len(rag_calls) <= 4
                 assert saved.checkpoint["channel_values"]["tool_calls_count"] == len(

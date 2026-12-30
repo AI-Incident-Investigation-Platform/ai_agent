@@ -150,3 +150,30 @@ def test_conflicting_names_do_not_fall_back_to_freeform_match():
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("stack", "expected"),
+    [
+        (
+            '  File "app/api.py", line 7\n  File "app/db.py", line 4',
+            "app/api.py:7\napp/db.py:4",
+        ),
+        (
+            "    at read (src/db.ts:8:2)\n    at main (src/index.ts:10:4)",
+            "src/index.ts:10\nsrc/db.ts:8",
+        ),
+        ('  File "../private.py", line 3', None),
+        ('  File "/tmp/module.py", line 3', None),
+        ("    at run (.git/x.ts:1:2)", None),
+    ],
+)
+def test_relative_frames_in_caller_order(stack, expected):
+    meta, _ = log_lead(
+        dict(
+            message=json.dumps({"exception.stacktrace": stack}),
+            level="error",
+            service_name="demo",
+        )
+    )
+    assert meta.get("frames") == expected

@@ -16,6 +16,7 @@ from ai_agent.core.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_TESTS = {
+    "stack": "test_live_stack",
     "grafana": "test_live_grafana_alert",
     "repository": "test_live_repository",
     "replan": "test_live_replan",
@@ -24,7 +25,7 @@ DEMO_TESTS = {
     "completed": "test_verified_demo_writes_completed_rca",
     "live-code": "test_live_model_investigates_payment_code",
 }
-LIVE_MODES = {"grafana", "repository", "live", "live-code", "rag", "replan"}
+LIVE_MODES = {"stack", "grafana", "repository", "live", "live-code", "rag", "replan"}
 
 
 def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
@@ -32,6 +33,7 @@ def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
         **os.environ,
         "AI_AGENT_TEST_POSTGRES_DSN": dsn,
         "AI_AGENT_TEST_RETAINED_SCHEMA": retained_schema,
+        "AI_AGENT_RUN_LIVE_STACK": "1" if mode == "stack" else "0",
         "AI_AGENT_RUN_LIVE_REPOSITORY": "1" if mode == "repository" else "0",
         "AI_AGENT_RUN_LIVE_GRAFANA": "1" if mode == "grafana" else "0",
         "AI_AGENT_RUN_LIVE_LLM": "1" if mode == "live" else "0",
@@ -42,6 +44,7 @@ def run_tests(mode: str, dsn: str, retained_schema: str = "") -> int:
     if mode in DEMO_TESTS:
         test = DEMO_TESTS[mode]
         module = {
+            "stack": "test_live_stack",
             "grafana": "test_grafana_alert",
             "replan": "test_replanning",
             "repository": "test_live_repository",
@@ -149,6 +152,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Локальный прогон AI-расследования")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--stack",
+        dest="mode",
+        action="store_const",
+        const="stack",
+        help="поиск исключения по стеку TypeScript и сравнение ревизий",
+    )
+    mode.add_argument(
         "--grafana",
         dest="mode",
         action="store_const",
@@ -212,7 +222,7 @@ if __name__ == "__main__":
     if args.keep and args.mode not in DEMO_TESTS:
         parser.error(
             "--keep используется только вместе с --live, --completed, "
-            "--live-code, --rag, --repository, --grafana или --replan"
+            "--live-code, --rag, --stack, --repository, --grafana или --replan"
         )
     if args.mode == "rag":
         if find_spec("qdrant_client") is None:

@@ -1,6 +1,8 @@
 import json
 import re
 
+from ai_agent.core.config import valid_source_path
+
 _TYPES = {
     "redisconnectionexception": "redis_connection",
     "redisconnectionerror": "redis_connection",
@@ -121,6 +123,23 @@ def error_identity(data: dict, text: str = "") -> str | None:
     return value if isinstance(value, str) and _IDENTIFIER.fullmatch(value) else None
 
 
+def stack_frames(text: str) -> list[str]:
+    python = re.findall(r'(?m)^\s*File "([^"\n]+\.py)", line ([1-9]\d{0,5})\b', text)
+    node = re.findall(
+        r"(?m)^\s*at (?:[\w.$<>]+ \()?([\w./-]+\.tsx?):([1-9]\d{0,5}):\d+\)?\s*$",
+        text,
+    )
+    if python and node:
+        return []
+    frames = python or list(reversed(node))
+    if any(
+        not valid_source_path(path) or not re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
+        for path, _ in frames
+    ):
+        return []
+    return [f"{path}:{line}" for path, line in frames[-8:]]
+
+
 def log_lead(item: dict) -> tuple[dict, str] | None:
     text = item.get("message")
     if not isinstance(text, str) or not text.strip():
@@ -196,6 +215,9 @@ def log_lead(item: dict) -> tuple[dict, str] | None:
         return None
     if identity or outer:
         meta["error_name"] = identity or outer
+    stack = data.get("exception.stacktrace", data.get("stack", text))
+    if isinstance(stack, str) and (frames := stack_frames(stack)):
+        meta["frames"] = "\n".join(frames)
     text = re.sub(
         r"(?i)(?:bearer\s+|(?:password|token|secret|api[_-]?key|authorization|cookie)[\"']?\s*[:=]).*",
         "[REDACTED]",

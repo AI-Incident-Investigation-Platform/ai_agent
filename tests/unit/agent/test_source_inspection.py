@@ -114,3 +114,67 @@ import './handlers.ts';
 def test_malformed_env_is_skipped_instead_of_reporting_missing_keys():
     with pytest.raises(ValueError, match="^Invalid dotenv syntax$"):
         inspect_source(".env", 'API_TOKEN="unfinished\nMISTAKEN_KEY=secret')
+
+
+@pytest.mark.parametrize(
+    "fake",
+    [
+        "// throw new MissingRateError()",
+        'const text = "throw new MissingRateError()";',
+        "/* throw new MissingRateError() */",
+        "const s = `throw new MissingRateError()`;",
+        "throw new MissingRateError(",
+        "throw new A(); throw new B();",
+    ],
+)
+def test_typescript_requires_one_actual_throw(fake):
+    from ai_agent.agent.source_inspection import typescript_site
+
+    assert typescript_site("lib/index.ts", fake, 1) == (None, None)
+
+
+def test_typescript_alias_and_ambiguous_binding():
+    from ai_agent.agent.source_inspection import typescript_site
+
+    code = """import { lookup as live } from './rates';
+import { lookup as old } from './legacy';
+export function calc() { return live(); }
+"""
+    assert typescript_site("src/index.ts", code, 3) == (None, "src/rates.ts")
+    assert typescript_site("src/index.ts", code.replace("as old", "as live"), 3) == (
+        None,
+        None,
+    )
+    assert typescript_site("src/index.tsx", "throw new MissingRateError();", 1) == (
+        "MissingRateError",
+        None,
+    )
+
+
+def test_python_alias_and_ambiguous_binding():
+    import ast
+
+    from ai_agent.agent.source_inspection import python_call_target
+
+    code = """from .rates import lookup as live
+from .legacy import lookup as old
+def calculate(): return live()
+"""
+    assert python_call_target("app/index.py", ast.parse(code), 3) == "app/rates.py"
+    assert (
+        python_call_target(
+            "app/index.py", ast.parse(code.replace("as old", "as live")), 3
+        )
+        is None
+    )
+
+
+def test_shadowed_import_does_not_identify_a_callee():
+    import ast
+
+    from ai_agent.agent.source_inspection import python_call_target, typescript_site
+
+    python = "from .rates import lookup\ndef run(lookup): return lookup()"
+    ts = "import { lookup } from './rates';\nfunction run(lookup) { return lookup(); }"
+    assert python_call_target("app/api.py", ast.parse(python), 2) is None
+    assert typescript_site("app/api.ts", ts, 2) == (None, None)

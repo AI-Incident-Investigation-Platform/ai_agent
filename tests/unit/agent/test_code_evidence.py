@@ -136,3 +136,28 @@ def test_write_between_early_return_and_release(target, expected):
         f"{target} = await insert(lease, sku)\n        await self.db.release",
     )
     assert bool(observe(code, 6)[0]) is expected
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        "@@ -2 +2 @@\n-removed\n+added",
+        "@@ -3 +3 @@\n unchanged",
+        "@@ -3,1 +3,2 @@\n-old\n+incomplete",
+        "@@ -3 +3 @@\n-old\n+added\n+extra",
+        "+no header",
+    ],
+)
+def test_bad_or_unrelated_hunks_cannot_prove_change(patch):
+    from ai_agent.agent.code_evidence import added_line_hash
+
+    assert added_line_hash(patch, 3) is None
+
+
+def test_diff_tracks_new_file_line_numbers():
+    from hashlib import sha256
+
+    from ai_agent.agent.code_evidence import added_line_hash
+
+    patch = "@@ -2,3 +2,2 @@ function\n first\n-second\n-third\n+replacement"
+    assert added_line_hash(patch, 3) == sha256(b"replacement").hexdigest()

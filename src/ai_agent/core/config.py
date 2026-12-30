@@ -47,12 +47,15 @@ class DeployedSource(BaseModel):
         default=None, pattern=r"^[\w-]+/[\w-][\w.-]*$", max_length=100
     )
     ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    previous_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
     path: SourcePath | None = None
     workspace: Path | None = None
     related_paths: tuple[SourcePath, ...] = Field(default=(), max_length=15)
 
     @model_validator(mode="after")
     def check_binding(self):
+        if self.previous_ref and (not self.ref or self.previous_ref == self.ref):
+            raise ValueError("Expected distinct deployed and previous revisions")
         if bool(self.repository) != bool(self.ref):
             raise ValueError("A repository and its deployed revision must be paired")
         if not self.repository and (not self.workspace or self.path):

@@ -200,3 +200,72 @@ def test_model_gets_repeated_errors_as_one_lead_without_losing_evidence():
     assert [row["id"] for row in grouped] == ["3", "2"]
     assert grouped[-1]["summary"] == "error ×2"
     assert records[1]["summary"] == "error"
+
+
+def test_unfamiliar_exception_without_stack_suggests_symbol_search():
+    from ai_agent.core.config import DeployedSource
+    from ai_agent.mcp.safe_tools import CodeSearchArgs, source_schema
+
+    request = StartAIRequest.model_validate_json(EXAMPLE.read_text())
+    state = to_graph_state(request)
+    source = DeployedSource(
+        project_id=request.project_id,
+        environment_id=request.environment_id,
+        service_id=request.service_ids[0],
+        repository="shop/api",
+        ref="a" * 40,
+    )
+    state["evidence"] = [
+        {
+            "id": "log",
+            "summary": "error",
+            "source": {
+                "metadata": {
+                    "trace_id": "trace-1234",
+                    "error_name": "billing.MissingRateError",
+                }
+            },
+        }
+    ]
+
+    class Model:
+        async def chat(self, messages, *, response_schema):
+            hint = json.loads(messages[1].content)["unverified_source"]
+            return ChatCompletion(json.dumps({"kind": "action", **hint}))
+
+    model = ModelDecisions(
+        Model(),
+        {
+            "github_get_file": source_schema(source),
+            "github_search_code": CodeSearchArgs,
+        },
+        mode="json_schema",
+    )
+    action = asyncio.run(model.decide(state))
+    assert action.name == "github_search_code"
+    assert action.arguments["query"] == "MissingRateError"
+
+
+def test_http_trace_without_metrics_suggests_independent_measurement():
+    from ai_agent.mcp.safe_tools import QueryPrometheusArgs
+
+    state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
+    state["evidence"] = [
+        {
+            "id": "trace",
+            "summary": "failure",
+            "source": {"source_type": "tempo", "metadata": {"http_status": 500}},
+        }
+    ]
+    state["observations"] = [{"tool_name": "get_trace"}]
+
+    class Model:
+        async def chat(self, messages, *, response_schema):
+            hint = json.loads(messages[1].content)["unverified_source"]
+            return ChatCompletion(json.dumps({"kind": "action", **hint}))
+
+    model = ModelDecisions(
+        Model(), {"query_prometheus": QueryPrometheusArgs}, mode="json_schema"
+    )
+    action = asyncio.run(model.decide(state))
+    assert action.arguments["query_id"] == "http_5xx_rate"

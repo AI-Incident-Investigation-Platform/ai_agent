@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
+from ai_agent.agent.code_evidence import added_line_hash
 from ai_agent.agent.source_inspection import inspect_source
 from ai_agent.agent.workspace import inspect_workspace
 from ai_agent.core.config import DeployedSource, SourcePath, valid_source_path
@@ -132,6 +133,12 @@ class WorkspaceArgs(_Args):
     )
 
 
+class CompareLineArgs(_Args):
+    project_id: str
+    path: SourcePath
+    line: int = Field(ge=1, le=999999, strict=True)
+
+
 class CodeSearchArgs(_Args):
     project_id: str
     query: str = Field(
@@ -187,6 +194,8 @@ class SafeToolExecutor:
             self._source = source
             if source.repository:
                 self.schemas["github_get_file"] = source_schema(source)
+                if source.previous_ref:
+                    self.schemas["github_compare_commits"] = CompareLineArgs
                 if source.path is None:
                     self.schemas["github_search_code"] = CodeSearchArgs
             if source.workspace:
@@ -240,6 +249,18 @@ class SafeToolExecutor:
             return _diagnostic(
                 report, "ok" if report["scanned"] else "empty", report["truncated"]
             )
+        if name == "github_compare_commits":
+            source = self._source
+            path, line = data["path"], data["line"]
+            if source.path and path not in (source.path, *source.related_paths):
+                raise ToolRejected("Path outside deployed source")
+            data = {
+                "project_id": data["project_id"],
+                "repository": source.repository,
+                "base": source.previous_ref,
+                "head": source.ref,
+                "max_files": 50,
+            }
         try:
             result = await self._transport.call(name, data)
         except MCPClientError:
@@ -254,6 +275,43 @@ class SafeToolExecutor:
                     "message": "Diagnostic source unavailable",
                 },
             }
+        if name == "github_compare_commits":
+            changes = [r for r in result.items if r.get("file_path") == path]
+            if (
+                result.status != "ok"
+                or result.error
+                or result.truncated
+                or len(result.items) > 50
+                or len(changes) != 1
+                or len(result.source_refs) != 1
+                or any(
+                    r.get(k) != data[k]
+                    for r in result.items
+                    for k in ("repository", "base", "head")
+                )
+            ):
+                return _diagnostic(
+                    {}, "error" if result.error or result.status == "error" else "empty"
+                )
+            patch = changes[0].get("patch_excerpt")
+            if not isinstance(patch, str) or len(patch.encode()) > 100000:
+                raise ToolRejected("Invalid patch")
+            digest = added_line_hash(patch, line)
+            if not digest:
+                return _diagnostic({}, "empty")
+            result = result.model_copy(
+                update={
+                    "items": [
+                        {
+                            "base": data["base"],
+                            "head": data["head"],
+                            "repository": data["repository"],
+                            "line_hash": digest,
+                        }
+                    ],
+                    "summary": "Compared deployed source line",
+                }
+            )
         if name == "github_search_code":
             paths = (
                 list(
@@ -304,7 +362,7 @@ class SafeToolExecutor:
             if any(len(v) > 32 for v in facts.values()):
                 diagnostic["limited"] = True
             if (
-                not data["path"].endswith(".py")
+                not data["path"].endswith((".py", ".ts", ".tsx"))
                 or data["path"].split("/")[-1].startswith(".env")
                 or _SECRET.search(text)
                 or _EMAIL.search(text)

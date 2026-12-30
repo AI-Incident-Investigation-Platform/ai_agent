@@ -391,6 +391,29 @@ async def finalize_investigation(
             elif is_verified_cause(context, root):
                 chain = [by_id[ref].summary for ref in root.evidence_ids]
                 limitations = ["Подтверждена только непосредственная причина сбоя."]
+                if root.id == uuid5(context.investigation_id, "request_failure"):
+                    details = {
+                        r["id"]: r["source"]["metadata"] for r in state["evidence"]
+                    }
+                    site = next(
+                        (e for e in root_evidence if details[str(e.id)].get("raised")),
+                        None,
+                    )
+                    if site:
+                        remediation = [f"Проверьте исключение в {site.title}."]
+                        changed = any(
+                            details[str(e.id)].get("compared_site") == str(site.id)
+                            for e in root_evidence
+                        )
+                        limitations.append(
+                            "Строка добавлена между ревизиями. Вина релиза не доказана."
+                            if changed
+                            else "Связь с релизом не подтверждена. Нет точного diff."
+                        )
+                    else:
+                        limitations.append(
+                            "Место возникновения ошибки в коде не подтверждено."
+                        )
                 if root.id == uuid5(context.investigation_id, "failed_release"):
                     ids = {str(item.id) for item in root_evidence}
                     key = next(

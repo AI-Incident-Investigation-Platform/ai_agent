@@ -349,3 +349,72 @@ def test_deployments_are_bound_to_service_and_window():
     ):
         with pytest.raises(ToolRejected):
             run("get_recent_deployments", args | changes)
+
+
+@pytest.mark.parametrize(
+    "change", ["matching", "base", "head", "path", "partial", "duplicate"]
+)
+def test_compare_commits_is_bound_and_does_not_forward_patch(change):
+    from ai_agent.core.config import DeployedSource
+
+    scope = context()
+    source = DeployedSource(
+        project_id=scope.project_id,
+        environment_id=scope.environment_id,
+        service_id=scope.service_ids[0],
+        repository="shop/orders",
+        ref="a" * 40,
+        previous_ref="b" * 40,
+        path="src/api.ts",
+    )
+    item = {
+        "repository": source.repository,
+        "base": source.previous_ref,
+        "head": source.ref,
+        "file_path": source.path,
+        "patch_excerpt": "@@ -1 +1 @@\n-old\n+private_fixture",
+    }
+    if change in {"base", "head"}:
+        item[change] = "c" * 40
+    if change == "path":
+        item["file_path"] = "other.ts"
+    payload = ToolResult(
+        status="ok",
+        items=[item] * (2 if change == "duplicate" else 1),
+        summary="private_fixture",
+        source_refs=[{"source_type": "github", "source_id": "diff-1"}],
+        truncated=change == "partial",
+    )
+    transport = FakeTransport(payload)
+    executor = SafeToolExecutor(scope, transport, source)
+    args = {"project_id": str(scope.project_id), "path": source.path, "line": 1}
+    tool = "github_compare_commits"
+    for extra in [
+        {"path": "outside.ts"},
+        {"head": "main"},
+        {"project_id": str(UUID(int=3))},
+    ]:
+        with pytest.raises(ToolRejected):
+            asyncio.run(executor.execute(tool, args | extra))
+    assert not transport.calls
+    result = asyncio.run(executor.execute(tool, args))
+    assert "private_fixture" not in str(result)
+    assert bool(result["items"]) == (change == "matching")
+    assert transport.calls == [
+        (
+            tool,
+            {
+                "project_id": str(scope.project_id),
+                "repository": "shop/orders",
+                "head": source.ref,
+                "base": source.previous_ref,
+                "max_files": 50,
+            },
+        )
+    ]
+    assert (
+        tool
+        not in SafeToolExecutor(
+            scope, transport, source.model_copy(update={"previous_ref": None})
+        ).schemas
+    )

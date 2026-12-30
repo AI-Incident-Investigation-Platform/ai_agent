@@ -261,6 +261,40 @@ def _request_failure(evidence: tuple[Evidence, ...]) -> list[Evidence]:
     return next(iter(matches.values())) if len(matches) == 1 else []
 
 
+def _stack_evidence(
+    evidence: tuple[Evidence, ...], log: dict, error: str
+) -> list[Evidence]:
+    frames = log.get("frames", "").splitlines()
+    if not frames:
+        return []
+    code = [e for e in evidence if e.source.source_type == "github"]
+    sites = [
+        e
+        for e in code
+        if e.source.metadata.get("frame") == frames[-1]
+        and e.source.metadata.get("raised") == error.split(".")[-1]
+    ]
+    if len(sites) != 1:
+        return []
+    site = sites[0]
+    chain = [site]
+    for frame, child in zip(reversed(frames[:-1]), reversed(frames[1:]), strict=True):
+        callers = [
+            e
+            for e in code
+            if e.source.metadata.get("frame") == frame
+            and e.source.metadata.get("revision") == site.source.metadata["revision"]
+            and e.source.metadata.get("call_target") == child.rsplit(":", 1)[0]
+        ]
+        if len(callers) != 1 or callers[0] in chain:
+            break
+        chain.insert(0, callers[0])
+    chain.extend(
+        e for e in code if e.source.metadata.get("compared_site") == str(site.id)
+    )
+    return chain
+
+
 def verify_cause(
     context: InvestigationContext, evidence: tuple[Evidence, ...]
 ) -> Hypothesis | None:
@@ -305,6 +339,7 @@ def verify_cause(
     if failure:
         required = {"http_5xx_rate"}
         related = [failure[1]]
+        related.extend(_stack_evidence(evidence, meta, span["error_name"]))
     elif dependency in _DEPENDENCIES:
         required = {_DEPENDENCIES[dependency][1]}
         related = [

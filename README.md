@@ -80,6 +80,30 @@ uv run --locked python scripts/demo_investigation.py --completed \
 GitHub-адрес в отчёте синтетический. Если снимок недоступен или версия не
 совпадает, в этом сценарии получается `inconclusive`.
 
+### AI-32. От HTTP 500 до строки в коде
+
+Запустите llama-server с Qwen и окном 8192 токена на слот. Для временной базы
+понадобятся утилиты PostgreSQL. Из корня проекта выполните
+
+```sh
+AI_AGENT_LLM_CONTEXT_TOKENS=8192 AI_AGENT_LOG_LEVEL=WARNING \
+  uv run --locked python scripts/demo_investigation.py --stack
+```
+
+Два запуска получают один учебный алерт. Локальный MCP возвращает журнал,
+трассу, метрики и файлы тестового репозитория. В обоих отчётах ожидается
+`completed` с цепочкой `src/api.ts:3 → src/invoice.ts:3 → src/rates.ts:3`.
+В первом запуске доступен `github_compare_commits`. В отчёте видно, что строка
+с `throw new MissingRateError` добавлена между ревизиями. Во втором запуске
+инструмент отключён. Место исключения остаётся в отчёте, связь с релизом
+остаётся открытым вопросом.
+
+Вне демо в `AI_AGENT_DEPLOYED_SOURCE` можно добавить `previous_ref` с полным
+SHA предыдущей версии того же репозитория. Агент получает пару ревизий из
+настроек воркера. Для подтверждения строки нужна ссылка GitHub с
+`source_id` вида `owner/repo/<SHA>/src/rates.ts#L3` и полный файл на этой
+ревизии. Подробнее в [AI-32](docs/tasks/AI-32_ADVANCED_CODE_INVESTIGATION.md).
+
 ### AI-31. Алерт о росте 5xx
 
 При работающей Qwen с окном 8192 на слот запустите

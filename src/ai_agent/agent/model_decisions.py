@@ -1,11 +1,12 @@
 import json
+import re
 from collections.abc import Mapping
 from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
 from ai_agent.agent.decisions import ActionDecision, FinishDecision
-from ai_agent.agent.replanning import open_questions
+from ai_agent.agent.replanning import blocked_action, open_questions
 from ai_agent.agent.state import InvestigationState
 from ai_agent.llm.errors import LLMResponseError
 from ai_agent.llm.types import ChatMessage, ChatProvider
@@ -292,7 +293,11 @@ class ModelDecisions:
                 payload["unread_imports"] = self._unread_imports(state)
         checked_tools = {o["tool_name"] for o in state["observations"]}
         available = self.schemas.keys() - checked_tools
-        for record in reversed(records):
+        actions = [json.loads(key) for key in state["action_history"]]
+        checked_traces = {
+            args.get("trace_id") for name, args in actions if name == "get_trace"
+        }
+        for record in reversed(state["evidence"]):
             meta = record.get("source", {}).get("metadata", {})
             if meta.get("diagnostic_fact") == "failed_release":
                 if "get_recent_deployments" in available:
@@ -303,7 +308,11 @@ class ModelDecisions:
                 elif self.dynamic_paths:
                     self._release_leads(state, payload, meta.get("setting"), available)
                 break
-            if "get_trace" in available and meta.get("trace_id"):
+            if (
+                "get_trace" in self.schemas
+                and meta.get("trace_id")
+                and meta["trace_id"] not in checked_traces
+            ):
                 payload["unverified_source"] = {
                     "name": "get_trace",
                     "arguments": {"trace_id": meta["trace_id"]},
@@ -331,7 +340,6 @@ class ModelDecisions:
             and "search_logs" in available
             and any(
                 item.get("source", {}).get("source_type") == "prometheus"
-                and item["source"].get("metadata", {}).get("confirmed") is True
                 for item in state["evidence"]
             )
         ):
@@ -365,6 +373,44 @@ class ModelDecisions:
                         "arguments": {"path": path, "line": int(line)},
                     }
                     break
+        if "github_get_file" in available and "unverified_source" not in payload:
+            for path in self.allowed_paths:
+                if path and re.search(
+                    rf"(?<![\w./-]){re.escape(path)}:[1-9]\d{{0,5}}\b",
+                    context["alert_summary"],
+                ):
+                    payload["unverified_source"] = {
+                        "name": "github_get_file",
+                        "arguments": {
+                            "path": path,
+                            "repository": self.source_fields["repository"]["const"],
+                            "ref": self.source_fields["ref"]["const"],
+                        },
+                    }
+                    break
+        if (
+            "unverified_source" not in payload
+            and "query_prometheus" in checked_tools
+            and "query_prometheus" in self.schemas
+        ):
+            checked = {
+                args.get("query_id")
+                for name, args in actions
+                if name == "query_prometheus"
+            }
+            fields = self.schemas["query_prometheus"].model_json_schema()["properties"]
+            allowed = fields.get("query_id", {}).get("enum", [])
+            for query in re.findall(r"\w+", context["alert_summary"]):
+                if query in allowed and query not in checked:
+                    payload["unverified_source"] = {
+                        "name": "query_prometheus",
+                        "arguments": {
+                            "query_id": query,
+                            "step_seconds": 60,
+                            "max_series": 1,
+                        },
+                    }
+                    break
         allow_search = bool(
             self.schemas.keys() & KNOWLEDGE_TOOLS.keys()
         ) and can_refine(state)
@@ -376,7 +422,9 @@ class ModelDecisions:
                         "Check the unresolved source before finishing."
                     )
                     continue
-                if attempt == 0 and payload.get("unread_imports"):
+                if attempt == 0 and (
+                    payload.get("unread_imports") or payload.get("unread_matches")
+                ):
                     payload["reconsider"] = (
                         "Review the unresolved import before finishing."
                     )
@@ -396,12 +444,14 @@ class ModelDecisions:
             if schema is None:
                 return decision
             args = decision.normalized_arguments(schema)
-            if decision.signature(args) not in state["action_history"]:
+            blocked = blocked_action(state, decision.signature(args))
+            if not blocked:
                 return decision
             if attempt == 0:
                 payload["duplicate_action"] = {
                     "name": decision.name,
-                    "instruction": "Choose a different check or finish.",
+                    "reason": blocked,
+                    "instruction": "Change source or target, or report the gap.",
                 }
         return FinishDecision(kind="finish", reason="No distinct check selected")
 

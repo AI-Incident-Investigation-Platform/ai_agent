@@ -418,3 +418,15 @@ def test_compare_commits_is_bound_and_does_not_forward_patch(change):
             scope, transport, source.model_copy(update={"previous_ref": None})
         ).schemas
     )
+
+
+def test_mcp_timeout_is_distinct_from_access_or_protocol_errors():
+    from ai_agent.mcp.client import MCPTimeoutError
+
+    result, _ = run(
+        "get_trace",
+        {**base_args(), "trace_id": "trace-123"},
+        MCPTimeoutError("private"),
+    )
+    assert result["error"]["code"] == "timeout"
+    assert "private" not in str(result)

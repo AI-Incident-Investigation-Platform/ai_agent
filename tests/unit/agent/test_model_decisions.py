@@ -269,3 +269,140 @@ def test_http_trace_without_metrics_suggests_independent_measurement():
     )
     action = asyncio.run(model.decide(state))
     assert action.arguments["query_id"] == "http_5xx_rate"
+
+
+def test_new_trace_remains_available_after_checking_another_request():
+    from ai_agent.mcp.safe_tools import GetTraceArgs
+
+    state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
+    state.update(
+        observations=[{"tool_name": "get_trace"}],
+        action_history=[json.dumps(["get_trace", {"trace_id": "trace-old"}])],
+        evidence=[
+            {
+                "id": trace,
+                "summary": "error",
+                "source": {
+                    "source_type": "loki",
+                    "metadata": {
+                        "service": "orders",
+                        "error_name": "RateError",
+                        "trace_id": trace,
+                    },
+                },
+            }
+            for trace in ("trace-new", "trace-old")
+        ],
+    )
+
+    class Model:
+        async def chat(self, messages, *, response_schema):
+            data = json.loads(messages[1].content)
+            if "reconsider" not in data:
+                return ChatCompletion('{"kind":"finish","reason":"done"}')
+            return ChatCompletion(
+                json.dumps({"kind": "action", **data["unverified_source"]})
+            )
+
+    decisions = ModelDecisions(Model(), {"get_trace": GetTraceArgs}, mode="json_schema")
+    decision = asyncio.run(decisions.decide(state))
+    assert decision.arguments["trace_id"] == "trace-new"
+
+
+@pytest.mark.parametrize(
+    "location,expected",
+    [
+        ("pkg/api.py:42", True),
+        ("../pkg/api.py:42", False),
+        ("other/pkg/api.py:42", False),
+        ("pkg/api.py", False),
+    ],
+)
+def test_hint_for_unchecked_location_must_match_deployed_paths(location, expected):
+    from ai_agent.core.config import DeployedSource
+    from ai_agent.mcp.safe_tools import source_schema
+
+    request = StartAIRequest.model_validate_json(EXAMPLE.read_text()).model_copy(
+        update={"alert_summary": f"HTTP 500 at {location}"}
+    )
+    state = to_graph_state(request)
+    source = DeployedSource(
+        project_id=request.project_id,
+        environment_id=request.environment_id,
+        service_id=request.service_ids[0],
+        repository="shop/api",
+        ref="a" * 40,
+        path="pkg/api.py",
+        related_paths=("pkg/db.py",),
+    )
+    prompts = []
+
+    class Model:
+        async def chat(self, messages, *, response_schema):
+            prompts.append(json.loads(messages[1].content))
+            return ChatCompletion('{"kind":"finish","reason":"done"}')
+
+    decisions = ModelDecisions(
+        Model(), {"github_get_file": source_schema(source)}, mode="json_schema"
+    )
+    asyncio.run(decisions.decide(state))
+    assert len(prompts) == 1 + int(expected)
+    if expected:
+        assert prompts[0]["unverified_source"]["arguments"]["path"] == "pkg/api.py"
+        assert "reconsider" in prompts[1]
+    else:
+        assert "unverified_source" not in prompts[0]
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_metric_alone_prompts_one_reconsideration_when_logs_available(confirmed):
+    state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
+    state["observations"] = [{"tool_name": "query_prometheus"}]
+    state["evidence"] = [
+        {
+            "id": "metric",
+            "summary": "HTTP 500",
+            "source": {
+                "source_type": "prometheus",
+                "metadata": {"confirmed": confirmed},
+            },
+        }
+    ]
+    prompts = []
+
+    class Model:
+        async def chat(self, messages, *, response_schema):
+            prompts.append(json.loads(messages[-1].content))
+            return ChatCompletion('{"kind":"finish","reason":"done"}')
+
+    decisions = ModelDecisions(
+        Model(), {"search_logs": SearchLogsArgs}, mode="json_schema"
+    )
+    assert asyncio.run(decisions.decide(state)).kind == "finish"
+    assert len(prompts) == 2
+    assert prompts[1]["unverified_source"]["name"] == "search_logs"
+    assert "reconsider" in prompts[1]
+
+
+def test_followup_metric_is_unchecked_and_from_catalog():
+    from ai_agent.mcp.safe_tools import QueryPrometheusArgs
+
+    request = StartAIRequest.model_validate_json(EXAMPLE.read_text()).model_copy(
+        update={"alert_summary": "http_p95_latency, unknown_query, http_request_rate"}
+    )
+    state = to_graph_state(request)
+    state["observations"] = [{"tool_name": "query_prometheus"}]
+    state["action_history"] = [
+        json.dumps(["query_prometheus", {"query_id": "http_p95_latency"}])
+    ]
+
+    class Model:
+        async def chat(self, messages, *, response_schema):
+            hint = json.loads(messages[-1].content)["unverified_source"]
+            return ChatCompletion(json.dumps({"kind": "action", **hint}))
+
+    model = ModelDecisions(
+        Model(), {"query_prometheus": QueryPrometheusArgs}, mode="json_schema"
+    )
+    action = asyncio.run(model.decide(state))
+    assert action.arguments["query_id"] == "http_request_rate"

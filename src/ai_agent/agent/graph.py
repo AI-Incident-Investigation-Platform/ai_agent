@@ -25,7 +25,12 @@ from ai_agent.agent.evidence import (
     update_hypotheses,
 )
 from ai_agent.agent.execution import ExecutionControl, RunStopped
-from ai_agent.agent.replanning import retain_rejections, review_step
+from ai_agent.agent.replanning import (
+    blocked_action,
+    made_progress,
+    retain_rejections,
+    review_step,
+)
 from ai_agent.agent.state import InvestigationState, LLMProbeState
 from ai_agent.core.logging import timed_event
 from ai_agent.domain.models import ExecutionBudget, InvestigationContext
@@ -263,15 +268,20 @@ def build_graph(
                 if any(str(item) not in allowed_services for item in service_ids):
                     raise ValueError("Service outside investigation scope")
                 signature = action.signature(args)
-                if signature in state["action_history"]:
-                    raise ValueError("Repeated action")
+                blocked = blocked_action(state, signature)
             except ValidationError, ValueError, TypeError:
                 reason = "invalid_or_out_of_scope_action"
             else:
-                return {
-                    "validated_action": {**action.model_dump(), "arguments": args},
-                    "action_history": [*state["action_history"], signature],
-                }
+                if not blocked:
+                    return {
+                        "validated_action": {**action.model_dump(), "arguments": args},
+                        "action_history": [*state["action_history"], signature],
+                    }
+                reason = (
+                    "invalid_or_out_of_scope_action"
+                    if blocked == "duplicate"
+                    else blocked
+                )
         return {
             "validated_action": None,
             "pending_action": None,
@@ -400,7 +410,25 @@ def build_graph(
         ]
         history = state.get("hypothesis_history", [])
         if action["name"] not in KNOWLEDGE_TOOLS:
-            history = [*history, review_step(state["step"], action, added)]
+            observation = {
+                **observation,
+                "progress": made_progress(observation, added, state["observations"]),
+            }
+            signatures = state["action_history"]
+            if observation["status"] == "ok" and signatures[-1] in signatures[:-1]:
+                previous = state["observations"][signatures.index(signatures[-1])]
+                history = [
+                    {**review, "question": None}
+                    if review["step"] == previous["step"]
+                    else review
+                    for review in history
+                ]
+            history = [
+                *history,
+                review_step(
+                    state["step"], {**action, "observation": observation}, added
+                ),
+            ]
         return {
             "hypothesis_history": history,
             "observations": [*state["observations"], observation],

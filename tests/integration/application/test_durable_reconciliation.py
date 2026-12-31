@@ -1,55 +1,24 @@
 import asyncio
 import json
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qs
-from uuid import uuid4
 
 import httpx
 import pytest
-from psycopg import Connection, sql
 
 from ai_agent.application.contracts import StartAIRequest
 from ai_agent.application.services.run_worker import RunWorker
-from ai_agent.core.config import Settings
 from ai_agent.core.service_auth import CallbackDelivery
 from ai_agent.llm.types import ChatCompletion
 from ai_agent.persistence.checkpoints import (
     connect_storage,
-    migrate_checkpoints,
 )
-from ai_agent.persistence.runs import migrate_runs
 
 EXAMPLE = (
     Path(__file__).resolve().parents[3]
     / "docs/contracts/examples/ai-start.request.json"
 )
-
-
-@pytest.fixture
-def persisted_settings():
-    dsn = os.getenv("AI_AGENT_TEST_POSTGRES_DSN")
-    if not dsn:
-        pytest.skip("Set AI_AGENT_TEST_POSTGRES_DSN to a dedicated test database")
-    settings = Settings(
-        checkpoint_dsn=dsn,
-        checkpoint_schema=f"ai_test_{uuid4().hex}",
-        _env_file=None,
-    )
-    schema = sql.Identifier(settings.checkpoint_schema)
-
-    async def migrate() -> None:
-        await migrate_checkpoints(settings)
-        await migrate_runs(settings)
-
-    with Connection.connect(dsn, autocommit=True) as db:
-        db.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
-        try:
-            asyncio.run(migrate())
-            yield settings
-        finally:
-            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
 
 
 def test_retry_after_lost_callback_ack_keeps_one_receiver_result(

@@ -230,6 +230,10 @@ async def connect_mcp(settings: Settings) -> AsyncIterator[MCPToolClient]:
             raise MCPTimeoutError("MCP connection timed out") from exc
         except Exception as exc:
             raise MCPClientError("MCP connection failed") from exc
+        # Таймаут чтения в фоне SDK отменяет граф. Вызовы ограничены asyncio.timeout.
+        timeout = http_client.timeout
+        stack.callback(setattr, timeout, "read", timeout.read)
+        timeout.read = None
         yield MCPToolClient(
             session,
             allowed_tools=MVP_TOOLS

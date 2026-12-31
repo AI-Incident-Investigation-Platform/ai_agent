@@ -14,7 +14,7 @@ from ai_agent.agent.source_inspection import inspect_source
 from ai_agent.agent.workspace import inspect_workspace
 from ai_agent.core.config import DeployedSource, SourcePath, valid_source_path
 from ai_agent.domain.models import InvestigationContext
-from ai_agent.mcp.client import MCPClientError, ToolResult
+from ai_agent.mcp.client import MCPClientError, MCPTimeoutError, ToolResult
 
 
 class ToolRejected(ValueError):
@@ -263,7 +263,7 @@ class SafeToolExecutor:
             }
         try:
             result = await self._transport.call(name, data)
-        except MCPClientError:
+        except MCPClientError as exc:
             return {
                 "status": "error",
                 "summary": "Diagnostic source unavailable",
@@ -271,7 +271,9 @@ class SafeToolExecutor:
                 "items": [],
                 "truncated": False,
                 "error": {
-                    "code": "source_unavailable",
+                    "code": "timeout"
+                    if isinstance(exc, MCPTimeoutError)
+                    else "source_unavailable",
                     "message": "Diagnostic source unavailable",
                 },
             }

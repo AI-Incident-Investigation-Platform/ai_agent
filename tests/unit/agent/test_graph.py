@@ -509,3 +509,100 @@ def test_context_overflow_stops_without_retrying_same_prompt():
     assert final["terminal_status"] == "inconclusive"
     assert final["terminal_reason"] == "context_limit"
     assert not executor.calls
+
+
+def test_one_timeout_retry_survives_resume_without_resetting_budget():
+    executor = FakeExecutor(
+        {
+            "status": "error",
+            "source_refs": [],
+            "items": [],
+            "truncated": False,
+            "error": {"code": "timeout", "message": "private response"},
+        }
+    )
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    async def scenario():
+        current = state()
+        config = {"configurable": {"thread_id": current["investigation_id"]}}
+        saver = InMemorySaver()
+
+        def graph(now):
+            return build_graph(
+                FakeDecision([action, action]),
+                executor,
+                {"search_logs": SearchArgs},
+                checkpointer=saver,
+                clock=lambda: now,
+            )
+
+        first = await graph(100).ainvoke(current, config, interrupt_after=["normalize"])
+        final = await graph(125).ainvoke(None, config)
+        return first, final
+
+    first, final = asyncio.run(scenario())
+    assert len(executor.calls) == 2
+    assert final["tool_calls_count"] == 2
+    assert final["deadline_at"] == first["deadline_at"]
+    assert "private response" not in str(final)
+    assert "время" in final["hypothesis_history"][-1]["question"]
+
+
+def test_two_checks_without_new_facts_block_another_rewording():
+    final, executor = run(
+        [
+            action,
+            lambda s: action(s, query="failed"),
+            lambda s: action(s, query="exception"),
+        ]
+    )
+    assert len(executor.calls) == 2
+    assert final["terminal_reason"] == "no_progress"
+
+
+def test_access_denial_is_not_retried_with_another_limit():
+    executor = FakeExecutor(
+        {
+            "status": "error",
+            "source_refs": [],
+            "items": [],
+            "truncated": False,
+            "error": {"code": "forbidden", "message": "private response"},
+        }
+    )
+    final, _ = run([action, lambda s: action(s, limit=8)], executor)
+    assert len(executor.calls) == 1
+    assert final["terminal_reason"] == "access_denied"
+
+
+def test_repeated_log_ids_do_not_replace_the_first_evidence():
+    executor = FakeExecutor(
+        {
+            "status": "ok",
+            "truncated": False,
+            "source_refs": [{"source_type": "loki", "source_id": "entry-1"}],
+            "items": [
+                {
+                    "log_id": "entry-1",
+                    "timestamp": "2026-10-19T14:35:00Z",
+                    "service_name": "orders",
+                    "message": "MissingRateError: conversion failed",
+                    "level": "error",
+                    "trace_id": "trace-123",
+                }
+            ],
+        }
+    )
+    final, _ = run(
+        [
+            lambda s, q=q: action(s, query=q)
+            for q in ["error", "failed", "exception", "retry"]
+        ],
+        executor,
+    )
+    assert len(executor.calls) == 3
+    assert len(final["evidence"]) == 1
+    assert final["evidence"][0]["source"]["metadata"]["trace_id"] == "trace-123"
+    assert [o["progress"] for o in final["observations"]] == [True, False, False]
+    assert final["terminal_reason"] == "no_progress"

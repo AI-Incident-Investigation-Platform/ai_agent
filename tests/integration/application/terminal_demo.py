@@ -44,6 +44,33 @@ def demo_request() -> StartAIRequest:
     return request
 
 
+@asynccontextmanager
+async def serve_mcp(list_tools, dispatch):
+    mcp = Server("ai-agent-demo", on_list_tools=list_tools, on_call_tool=dispatch)
+    sessions = StreamableHTTPSessionManager(mcp, json_response=True, stateless=True)
+    app = Starlette(
+        routes=[Mount("/", app=sessions.handle_request)],
+        lifespan=lambda _: sessions.run(),
+    )
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="on"))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        sock.setblocking(False)
+        server_task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    if server_task.done():
+                        server_task.result()
+                        pytest.fail("The local MCP server failed to start")
+                    await asyncio.sleep(0.01)
+            yield f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+        finally:
+            server.should_exit = True
+            await server_task
+
+
 def run_terminal_demo(
     request: StartAIRequest,
     *,
@@ -111,23 +138,13 @@ def run_terminal_demo(
                 return response
             return await call_tool(context, params)
 
-        mcp = Server("ai-agent-demo", on_list_tools=list_tools, on_call_tool=dispatch)
-        sessions = StreamableHTTPSessionManager(mcp, json_response=True, stateless=True)
-        app = Starlette(
-            routes=[Mount("/", app=sessions.handle_request)],
-            lifespan=lambda _: sessions.run(),
-        )
-        server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="on"))
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            sock.listen()
-            sock.setblocking(False)
+        async with serve_mcp(list_tools, dispatch) as url:
             settings = Settings(
                 checkpoint_dsn=dsn,
                 deployed_source=deployed_source,
                 checkpoint_schema=retained_schema or f"ai_live_{uuid4().hex}",
                 llm_action_mode="json_schema",
-                mcp_url=f"http://127.0.0.1:{sock.getsockname()[1]}/mcp",
+                mcp_url=url,
                 mcp_token=None,
                 auth_url=None,
                 incidents_url=None,
@@ -141,18 +158,7 @@ def run_terminal_demo(
                         "rag_path": None,
                     }
                 )
-            server_task = asyncio.create_task(server.serve(sockets=[sock]))
-            try:
-                async with asyncio.timeout(5):
-                    while not server.started:
-                        if server_task.done():
-                            server_task.result()
-                            pytest.fail("The local MCP server failed to start")
-                        await asyncio.sleep(0.01)
-                return await verify_run(settings, rag_calls)
-            finally:
-                server.should_exit = True
-                await server_task
+            return await verify_run(settings, rag_calls)
 
     @asynccontextmanager
     async def demo_schema(settings):

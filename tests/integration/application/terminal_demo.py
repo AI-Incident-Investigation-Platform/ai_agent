@@ -231,7 +231,7 @@ def run_terminal_demo(
                     if review["question"]:
                         print(f"Вопрос на шаге {review['step']} · {review['question']}")
             if knowledge_tools:
-                assert 2 <= len(rag_calls) <= 4
+                assert 1 <= len(rag_calls) <= 2
                 assert saved.checkpoint["channel_values"]["tool_calls_count"] == len(
                     calls
                 ) + len(rag_calls)

@@ -406,3 +406,94 @@ def test_followup_metric_is_unchecked_and_from_catalog():
     )
     action = asyncio.run(model.decide(state))
     assert action.arguments["query_id"] == "http_request_rate"
+
+
+@pytest.mark.parametrize("ran_out", [False, True])
+def test_finish_after_historical_rca_checks_missing_5xx_metric(ran_out):
+    from ai_agent.mcp.safe_tools import QueryPrometheusArgs
+
+    state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
+    state.update(
+        observations=[
+            {"tool_name": "search_logs", "status": "ok"},
+            {"tool_name": "search_similar_incidents", "status": "ok"},
+        ],
+        evidence=[
+            {"id": "log", "summary": "HTTP 500", "source": {"source_type": "loki"}}
+        ],
+        tool_calls_count=state["budget"].max_tool_calls if ran_out else 2,
+    )
+
+    class Model:
+        async def chat(self, messages, *, response_schema):
+            return ChatCompletion('{"kind":"finish","reason":"old RCA found"}')
+
+    decisions = ModelDecisions(
+        Model(),
+        {"query_prometheus": QueryPrometheusArgs},
+        mode="json_schema",
+        knowledge=[
+            {"type": "incident_memory", "text": "Earlier incident involved Redis"}
+        ],
+    )
+    decision = asyncio.run(decisions.decide(state))
+    if ran_out:
+        assert decision.kind == "finish"
+    else:
+        assert decision.name == "query_prometheus"
+        assert decision.arguments["query_id"] == "http_5xx_rate"
+        assert decision.arguments["project_id"] == str(state["context"].project_id)
+
+
+@pytest.mark.parametrize(
+    "memory, expected",
+    [
+        ("Old pod restarts during a rollout", "pod_restarts"),
+        ("Earlier incident: db_pool_timeouts", "db_pool_timeouts"),
+        ("Earlier HTTP request rate spike", None),
+        ("Earlier http_5xx_rate spike", None),
+    ],
+)
+def test_history_suggests_only_a_new_related_metric(memory, expected):
+    from ai_agent.mcp.safe_tools import QueryPrometheusArgs
+
+    state = to_graph_state(StartAIRequest.model_validate_json(EXAMPLE.read_text()))
+    state.update(
+        observations=[
+            {"tool_name": "query_prometheus", "status": "ok"},
+            {"tool_name": "search_similar_incidents", "status": "ok"},
+        ],
+        action_history=[
+            json.dumps(["query_prometheus", {"query_id": "http_5xx_rate"}]),
+            json.dumps(["search_similar_incidents", {"query": "gateway failures"}]),
+        ],
+        evidence=[
+            {
+                "id": "metric",
+                "summary": "increased 5xx",
+                "source": {"source_type": "prometheus"},
+            }
+        ],
+    )
+    prompts = []
+
+    class Model:
+        async def chat(self, messages, *, response_schema):
+            prompts.append(json.loads(messages[-1].content))
+            return ChatCompletion('{"kind":"finish","reason":"no more clues"}')
+
+    decisions = ModelDecisions(
+        Model(),
+        {"query_prometheus": QueryPrometheusArgs},
+        mode="json_schema",
+        knowledge=[{"type": "incident_memory", "text": memory}],
+    )
+    decision = asyncio.run(decisions.decide(state))
+    assert len(prompts) == 2
+    assert "hypothesis_check" in prompts[0]
+    assert "reconsider" in prompts[1]
+    if expected:
+        assert decision.name == "query_prometheus"
+        assert decision.arguments["query_id"] == expected
+    else:
+        assert decision.kind == "finish"

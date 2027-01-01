@@ -104,6 +104,10 @@ def review_step(step: int, action: dict, new: list[dict]) -> Review:
         review["question"] = (
             f"Нет доступа к {name}. Какой источник доступен вместо него?"
         )
+    elif name == "query_prometheus" and observation["status"] == "empty":
+        review["question"] = (
+            f"Нет данных по метрике {args['query_id']} за выбранное время."
+        )
     elif observation.get("progress") is False:
         review["reason"] = f"{name} не дал новых фактов"
         review["question"] = f"Каким другим источником заменить {name}?"

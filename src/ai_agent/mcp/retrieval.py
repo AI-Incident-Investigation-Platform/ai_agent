@@ -1,6 +1,5 @@
 import asyncio
 import logging
-from collections.abc import Callable
 from uuid import UUID
 
 from pydantic import Field, field_validator
@@ -96,20 +95,22 @@ class KnowledgeQuery(ContractModel):
             raise ValueError("Repeated initial query")
 
 
-def can_refine(state: InvestigationState) -> bool:
+def available_searches(state: InvestigationState) -> set[str]:
     observations = state["observations"]
     history = state.get("hypothesis_history", [])
-    return bool(
+    if not (
         history
         and history[-1]["outcome"] != "pending"
         and observations
         and observations[-1]["tool_name"] not in KNOWLEDGE_TOOLS
         and observations[-1]["status"] == "ok"
+        and observations[-1].get("progress", True)
         and state["evidence"]
-        and sum(o["tool_name"] in KNOWLEDGE_TOOLS for o in observations) < 2
         and state["tool_calls_count"] + 1 < state["budget"].max_tool_calls
         and state["step"] + 1 < state["budget"].max_steps
-    )
+    ):
+        return set()
+    return KNOWLEDGE_TOOLS.keys() - {o["tool_name"] for o in observations}
 
 
 class KnowledgeSearch:
@@ -122,32 +123,28 @@ class KnowledgeSearch:
     ):
         self.context = context
         self.mcp = mcp
+        self.local = None
+        if settings.rag_enabled and settings.rag_source != "mcp":
+            available = set()
+            if settings.rag_path and settings.rag_access:
+                try:
+                    from ai_agent.mcp.knowledge_tools import KnowledgeTools
+                except ModuleNotFoundError as exc:
+                    if exc.name != "qdrant_client":
+                        raise
+                else:
+                    self.local = KnowledgeTools(settings, context)
+                    available = {t.name for t in self.local.descriptors()}
         self.min_score = settings.rag_min_score
         self.hints: list[dict] = []
         self.schemas = {
             name: KnowledgeQuery
             for name, grant in KNOWLEDGE_TOOLS.items()
             if settings.rag_enabled
-            and settings.rag_source == "mcp"
             and context.service_ids
             and name in available
             and grant in settings.rag_access
         }
-
-    async def preload(
-        self, state: InvestigationState, *, canceled: Callable[[], bool]
-    ) -> None:
-        query = self.context.alert_summary[:1000]
-        if not safe_text(query):
-            return
-        for name in self.schemas:
-            if (
-                canceled()
-                or state["tool_calls_count"] >= state["budget"].max_tool_calls - 1
-            ):
-                break
-            state["tool_calls_count"] += 1
-            await self._lookup(name, query)
 
     async def execute(self, name: str, arguments: dict) -> dict:
         args = KnowledgeQuery.model_validate(arguments)
@@ -158,21 +155,26 @@ class KnowledgeSearch:
         return {"status": status, "items": [], "source_refs": [], "truncated": False}
 
     async def _lookup(self, name: str, query: str) -> str:
-        source = "docs_rag" if name == "search_docs" else "incident_memory"
-        self.hints[:] = [hint for hint in self.hints if hint["type"] != source]
+        args = {"project_id": str(self.context.project_id), "query": query, "limit": 1}
         try:
             with timed_event(logger, "rag.mcp", tool_name=name) as event:
                 async with asyncio.timeout(4):
-                    result = await self.mcp.call(
-                        name,
-                        {
-                            "project_id": str(self.context.project_id),
-                            "query": query,
-                            "limit": 1,
-                        },
-                    )
+                    if self.local is None:
+                        result = await self.mcp.call(name, args)
+                    else:
+                        response = await self.local.call(name, args)
+                        result = ToolResult.model_validate(response.structured_content)
                 hint = _hint(name, result, self.context, self.min_score)
                 if hint:
+                    for prior in self.hints:
+                        if prior.get("type") == "skill":
+                            continue
+                        if prior["source_id"] == hint["source_id"] or (
+                            " ".join(prior["text"].casefold().split())
+                            == " ".join(hint["text"].casefold().split())
+                        ):
+                            event["outcome"] = "duplicate"
+                            return "empty"
                     self.hints.append(hint)
                     return "ok"
                 event["outcome"] = "empty" if result.status == "empty" else "rejected"

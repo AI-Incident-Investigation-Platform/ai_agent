@@ -37,7 +37,7 @@ from ai_agent.domain.models import ExecutionBudget, InvestigationContext
 from ai_agent.llm.errors import LLMContextError, LLMError, LLMResponseError
 from ai_agent.llm.types import ChatMessage, ChatProvider
 from ai_agent.mcp.client import KNOWLEDGE_TOOLS
-from ai_agent.mcp.retrieval import KnowledgeQuery, KnowledgeSearch, can_refine
+from ai_agent.mcp.retrieval import KnowledgeQuery, KnowledgeSearch, available_searches
 
 _DECISION = TypeAdapter(
     Annotated[ActionDecision | FinishDecision, Field(discriminator="kind")]
@@ -128,7 +128,7 @@ def build_graph(
                     if (
                         not knowledge_search
                         or decision.name not in knowledge_search.schemas
-                        or not can_refine(state)
+                        or decision.name not in available_searches(state)
                     ):
                         raise ValueError("Knowledge search unavailable")
                     query = KnowledgeQuery.model_validate(decision.arguments)

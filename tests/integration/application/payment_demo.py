@@ -173,7 +173,10 @@ class PaymentDemoQwen(LlamaCppProvider):
             )
             refine = (
                 LOG_ID in source_ids
-                and "untrusted_knowledge" in data
+                and any(
+                    option["properties"].get("name", {}).get("const") == "search_docs"
+                    for option in options["response_schema"].get("oneOf", [])
+                )
                 and not any(
                     o["tool_name"] in KNOWLEDGE_TOOLS for o in data["observations"]
                 )
@@ -184,7 +187,7 @@ class PaymentDemoQwen(LlamaCppProvider):
                     "next. Form a short query from the PostgreSQL error and the "
                     "unreleased connection in the log."
                 )
-            if "untrusted_knowledge" in data and (not missing or refine):
+            if refine or ("untrusted_knowledge" in data and not missing):
                 messages = [*messages, ChatMessage("user", guidance)]
                 guidance = ""
         else:

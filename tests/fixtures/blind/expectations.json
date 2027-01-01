@@ -1,0 +1,43 @@
+{
+  "01": {
+    "cause": "external_api",
+    "sources": {
+      "loki:row-a1": {
+        "diagnostic_fact": "external_api",
+        "trace_id": "74b561af89c34ad3"
+      },
+      "tempo:74b561af89c34ad3": {
+        "operation_cause": "external_api"
+      },
+      "prometheus:http_5xx_rate": {
+        "confirmed": true,
+        "diagnostic_fact": "http_5xx_rate"
+      }
+    }
+  },
+  "02": {
+    "cause": "redis",
+    "sources": {
+      "loki:row-b2": {
+        "diagnostic_fact": "redis",
+        "trace_id": "331e185678ad4abc"
+      },
+      "tempo:331e185678ad4abc": {
+        "operation_cause": "redis"
+      },
+      "prometheus:http_5xx_rate": {
+        "confirmed": true,
+        "diagnostic_fact": "http_5xx_rate"
+      }
+    }
+  },
+  "03": {
+    "cause": null,
+    "sources": {
+      "loki:row-c3": {},
+      "prometheus:http_5xx_rate": {
+        "confirmed": true
+      }
+    }
+  }
+}

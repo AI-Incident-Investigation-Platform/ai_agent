@@ -1,0 +1,78 @@
+[
+  {
+    "id": "01",
+    "group": "e101",
+    "split": "holdout",
+    "alert": "[FIRING] gateway High5xxRate 9% on POST /checkout",
+    "source": "row-a1",
+    "trace_id": "74b561af89c34ad3",
+    "log": "{\"error\":{\"type\":\"httpx.ReadTimeout\"},\"status_code\":502,\"message\":\"deadline exceeded during dispatch\"}",
+    "spans": [
+      {
+        "span_id": "71fa",
+        "operation": "http.client.request",
+        "service_name": "demo",
+        "started_at": "2026-10-19T14:35:05.800Z",
+        "duration_ms": 2200
+      }
+    ],
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        9
+      ]
+    }
+  },
+  {
+    "id": "02",
+    "group": "e102",
+    "split": "holdout",
+    "alert": "[FIRING] gateway High5xxRate 7% on POST /checkout",
+    "source": "row-b2",
+    "trace_id": "331e185678ad4abc",
+    "log": "{\"db.system\":\"redis\",\"error.code\":\"ECONNREFUSED\",\"status_code\":500,\"message\":\"session lookup failed\"}",
+    "spans": [
+      {
+        "span_id": "16dd",
+        "operation": "redis.connect",
+        "service_name": "demo",
+        "started_at": "2026-10-19T14:35:07.965Z",
+        "duration_ms": 35
+      }
+    ],
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        7
+      ]
+    }
+  },
+  {
+    "id": "03",
+    "group": "e103",
+    "split": "holdout",
+    "alert": "[FIRING] gateway High5xxRate 4% on POST /checkout",
+    "source": "row-c3",
+    "log": "Checkout rejected with HTTP 500, upstream details unavailable",
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        4
+      ]
+    }
+  },
+  {
+    "id": "00",
+    "group": "e100",
+    "split": "development",
+    "alert": "[FIRING] gateway High5xxRate on POST /checkout",
+    "source": "row-d4",
+    "log": "HTTP 500: PostgreSQL connection pool timeout",
+    "metrics": {
+      "db_pool_timeouts": [
+        0,
+        6
+      ]
+    }
+  }
+]

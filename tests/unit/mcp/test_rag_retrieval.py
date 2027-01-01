@@ -61,35 +61,54 @@ def lookup(state, tools, **options):
     search = KnowledgeSearch(
         settings, state["context"], tools, {"search_docs", "search_similar_incidents"}
     )
-    asyncio.run(search.preload(state, canceled=lambda: False))
-    return search.hints
+    return search
 
 
-def test_tool_failure_preserves_next_source_and_counts_both_calls(state):
+def test_on_demand_lookup_after_failure_keeps_memory_separate(state):
     tools = Tools()
-    hints = lookup(state, tools)
-    assert [h["source_id"] for h in hints] == [tools.past]
-    assert tools.calls[0][1] == {
-        "project_id": str(state["context"].project_id),
-        "query": "payment-service HTTP 500 spike",
-        "limit": 1,
+    search = lookup(state, tools)
+    assert not tools.calls and not search.hints
+    args = {"project_id": str(state["context"].project_id), "query": "pool timeout"}
+    assert asyncio.run(search.execute("search_docs", args))["status"] == "error"
+    response = asyncio.run(search.execute("search_similar_incidents", args))
+    assert response == {
+        "status": "ok",
+        "items": [],
+        "source_refs": [],
+        "truncated": False,
     }
-    assert state["tool_calls_count"] == 2
+    assert [h["source_id"] for h in search.hints] == [tools.past]
+    assert tools.calls[0][1] == args | {"limit": 1}
     assert state["evidence"] == []
-
-
-def test_preload_reserves_one_diagnostic_call(state):
-    state["budget"] = state["budget"].model_copy(update={"max_tool_calls": 2})
-    tools = Tools()
-    assert lookup(state, tools) == []
-    assert [item[0] for item in tools.calls] == ["search_docs"]
-    assert state["tool_calls_count"] == 1
 
 
 def test_current_incident_cannot_supply_history(state):
     tools = Tools()
     tools.past = str(state["context"].incident_id)
-    assert lookup(state, tools) == []
+    search = lookup(state, tools)
+    args = {"project_id": str(state["context"].project_id), "query": "pool timeout"}
+    asyncio.run(search.execute("search_similar_incidents", args))
+    assert not search.hints
+
+
+@pytest.mark.parametrize("same_id", [True, False])
+def test_duplicate_document_or_text_is_not_added_twice(state, same_id):
+    tools = Tools()
+    search = lookup(state, tools)
+    search.hints.append(
+        {
+            "source_id": tools.past if same_id else str(uuid4()),
+            "type": "docs_rag",
+            "text": "old" if same_id else "POOL   leak",
+        }
+    )
+    args = {
+        "project_id": str(state["context"].project_id),
+        "query": "unreleased connection",
+    }
+    result = asyncio.run(search.execute("search_similar_incidents", args))
+    assert result["status"] == "empty"
+    assert len(search.hints) == 1
 
 
 def test_server_binds_search_to_authorized_context(state, tmp_path, monkeypatch):
@@ -149,9 +168,9 @@ def test_search_rejects_ungranted_source_scope_override_and_secrets(state):
 
 
 def test_refinement_needs_new_evidence_and_reserves_diagnostic_budget(state):
-    from ai_agent.mcp.retrieval import can_refine
+    from ai_agent.mcp.retrieval import available_searches
 
-    assert not can_refine(state)
+    assert not available_searches(state)
     check = {"tool_name": "search_logs", "status": "ok"}
     lookup = {"tool_name": "search_docs", "status": "ok"}
     state.update(
@@ -159,15 +178,60 @@ def test_refinement_needs_new_evidence_and_reserves_diagnostic_budget(state):
         evidence=[{"id": "log"}],
         hypothesis_history=[{"outcome": "pending"}],
     )
-    assert not can_refine(state)
+    assert not available_searches(state)
     state["hypothesis_history"][-1]["outcome"] = "observed"
-    assert can_refine(state)
+    assert available_searches(state)
     state["observations"].append(lookup)
-    assert not can_refine(state)
+    assert not available_searches(state)
     state["observations"].append(check)
-    assert can_refine(state)
+    assert available_searches(state) == {"search_similar_incidents"}
+    state["observations"][-1] = {**check, "progress": False}
+    assert not available_searches(state)
+    state["observations"][-1] = check
     state["tool_calls_count"] = state["budget"].max_tool_calls - 1
-    assert not can_refine(state)
+    assert not available_searches(state)
     state["tool_calls_count"] = 4
-    state["observations"].extend([lookup, check])
-    assert not can_refine(state)
+    state["observations"].extend(
+        [{"tool_name": "search_similar_incidents", "status": "ok"}, check]
+    )
+    assert not available_searches(state)
+
+
+def test_local_search_is_lazy_and_bound_to_environment(state, tmp_path, monkeypatch):
+    pytest.importorskip("qdrant_client")
+    from ai_agent.mcp.knowledge_tools import KnowledgeTools
+
+    context = state["context"]
+    settings = Settings(
+        _env_file=None,
+        rag_enabled=True,
+        rag_source="local",
+        rag_path=tmp_path,
+        rag_access={"incidents"},
+        rag_project_id=context.project_id,
+        rag_environment_id=context.environment_id,
+    )
+    calls = []
+    transport = Tools()
+    original = asyncio.run(transport.call("search_similar_incidents", {}))
+    transport.calls.clear()
+
+    def search(self, name, params):
+        calls.append((name, params.query))
+        return original
+
+    monkeypatch.setattr(KnowledgeTools, "_search", search)
+    lookup = KnowledgeSearch(settings, context, transport, set())
+    assert not calls
+    assert set(lookup.schemas) == {"search_similar_incidents"}
+    asyncio.run(
+        lookup.execute(
+            "search_similar_incidents",
+            {"project_id": str(context.project_id), "query": "pool timeout"},
+        )
+    )
+    assert calls == [("search_similar_incidents", "pool timeout")]
+    assert lookup.hints[0]["source_id"] == transport.past
+    assert not transport.calls
+    other = context.model_copy(update={"environment_id": uuid4()})
+    assert not KnowledgeSearch(settings, other, transport, set()).schemas

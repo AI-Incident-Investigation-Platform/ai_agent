@@ -314,15 +314,8 @@ def run_rag_demo(monkeypatch, tmp_path, *, live, unavailable=False):
         async def chat(self, messages, **options):
             data = json.loads(messages[1].content)
             if "scope" in data and not data["observations"]:
-                assert {h["type"] for h in data["untrusted_knowledge"]} == {
-                    "docs_rag",
-                    "incident_memory",
-                }
+                assert "untrusted_knowledge" not in data
                 assert not data["evidence"]
-                print(
-                    "Модель получила инструкцию и прошлый RCA. Проверяем текущий сбой.",
-                    flush=True,
-                )
             nonlocal refined
             if "scope" in data and data["observations"]:
                 last = data["observations"][-1]
@@ -340,7 +333,7 @@ def run_rag_demo(monkeypatch, tmp_path, *, live, unavailable=False):
                     assert last["status"] == ("error" if unavailable else "ok")
                     docs = [
                         h["path"]
-                        for h in data["untrusted_knowledge"]
+                        for h in data.get("untrusted_knowledge", [])
                         if h["type"] == "docs_rag"
                     ]
                     assert docs == ([] if unavailable else ["runbooks/pool-release.md"])

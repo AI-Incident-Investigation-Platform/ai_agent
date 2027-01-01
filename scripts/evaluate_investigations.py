@@ -1,6 +1,9 @@
 import argparse
 import asyncio
+import hashlib
 import json
+import re
+import sys
 from pathlib import Path
 from time import perf_counter
 from typing import TypedDict
@@ -17,8 +20,8 @@ from ai_agent.core.config import DeployedSource, Settings
 from ai_agent.llm.providers.llama_cpp import LlamaCppProvider
 from ai_agent.llm.types import ChatCompletion
 from ai_agent.mcp.client import ToolResult
+from ai_agent.mcp.retrieval import KnowledgeSearch
 from ai_agent.mcp.safe_tools import SCHEMAS, SafeToolExecutor
-from ai_agent.rag.context import load_knowledge
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT / "docs/contracts"
@@ -44,6 +47,18 @@ class Fixture(TypedDict, total=False):
     deployment: dict
 
 
+def matches_log(case, query):
+    if not case.get("log"):
+        return False
+    if "split" not in case:
+        return True
+    tokens = set(re.findall(r"\w+", query.casefold())) - {"log", "logs", "and"}
+    record = " ".join(
+        (case["alert"], case["log"], case.get("trace_id") or "", "demo error")
+    )
+    return tokens <= set(re.findall(r"\w+", record.casefold()))
+
+
 class FixtureTelemetry:
     def __init__(self, case: Fixture):
         self.case = case
@@ -55,7 +70,11 @@ class FixtureTelemetry:
             call["query_id"] = arguments["query_id"]
         self.calls.append(call)
         case = self.case
-        if name == "search_logs" and case.get("log"):
+        if (
+            name == "search_logs"
+            and matches_log(case, arguments.get("query", ""))
+            and arguments.get("trace_id") in (None, case.get("trace_id"))
+        ):
             source_id = case["source"]
             source_type = "loki"
             items = [
@@ -76,7 +95,14 @@ class FixtureTelemetry:
             source_id = "deployment-1"
             source_type = "deployment"
             items = [case["deployment"]]
-        elif name == "github_get_file" and case.get("code"):
+        elif (
+            name == "github_get_file"
+            and case.get("code")
+            and all(
+                arguments.get(k) == case["code"][k]
+                for k in ("repository", "ref", "path")
+            )
+        ):
             source_id = case["code_source"]
             source_type = "github"
             items = [
@@ -221,11 +247,13 @@ async def evaluate_case(
     mcp = FixtureTelemetry(case)
     model = live_model if live_model is not None else FixtureModel(case)
     started = perf_counter()
-    knowledge = (
-        await load_knowledge(rag_settings, state["context"]) if rag_settings else []
+    search = (
+        KnowledgeSearch(rag_settings, state["context"], mcp, set())
+        if rag_settings
+        else None
     )
-    missing_context = rag_settings is not None and not knowledge
-    if case.get("history"):
+    knowledge = search.hints if search else []
+    if case.get("history") and not search:
         knowledge = [
             *knowledge,
             {
@@ -252,19 +280,22 @@ async def evaluate_case(
         tools["get_recent_deployments"] = executor.schemas["get_recent_deployments"]
     if source:
         tools["github_get_file"] = executor.schemas["github_get_file"]
+    if search:
+        tools.update(search.schemas)
     graph = build_graph(
         ModelDecisions(model, tools, mode="json_schema", knowledge=knowledge),
         executor,
         tools,
         verify_hypothesis=verify_cause,
+        knowledge_search=search,
     )
     final = await graph.ainvoke(state)
     result = await finalize_investigation(final, model, structured=True)
     elapsed = perf_counter() - started
     failures = score_result(result, target)
     correct_confirmation = result.status == "completed" and not failures
-    if missing_context:
-        failures.append("No RAG context retrieved for this fixture")
+    if search and not search.schemas:
+        failures.append("No knowledge sources available for this fixture")
     failures.extend(
         f"Result schema: {error.json_path}: {error.message}"
         for error in validator.iter_errors(result.model_dump(mode="json"))
@@ -306,6 +337,7 @@ async def evaluate(
     targets = json.loads(
         (ROOT / "tests/fixtures/investigation_expectations.json").read_text()
     )
+    dataset = json.dumps([cases, targets], sort_keys=True, separators=(",", ":"))
     if {case["id"] for case in cases} != targets.keys() or len(cases) != len(targets):
         raise ValueError("Each fixture needs a unique expectation")
     if selected is not None:
@@ -334,7 +366,21 @@ async def evaluate(
         "mode": "local_llm_with_fixture_telemetry" if live else "deterministic",
         "model": settings.llm_model if settings is not None else None,
         "rag_model": rag_settings.rag_model if rag_settings else None,
+        "dataset_sha256": hashlib.sha256(dataset.encode()).hexdigest(),
         "repetitions": repetitions,
+        "answerable": len(expected),
+        "correct_confirmations": correct,
+        "precision": correct / len(confirmed) if confirmed else None,
+        "recall": correct / len(expected) if expected else None,
+        "justified_inconclusive": sum(
+            r["status"] == "inconclusive" and not r["failures"] for r in results
+        ),
+        "technical_failures": sum(
+            r["status"] in {"failed", "timed_out"}
+            or r["terminal_reason"]
+            in {"invalid_decision", "decision_error", "context_limit"}
+            for r in results
+        ),
         "passed": sum(not result["failures"] for result in results),
         "total": len(results),
         "false_confirmations": len(confirmed) - correct,
@@ -349,9 +395,25 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--rag", action="store_true")
+    parser.add_argument(
+        "--paired", type=Path, nargs="?", const=ROOT / "tests/fixtures/blind"
+    )
     parser.add_argument("--case")
     parser.add_argument("--repetitions", type=int, default=1)
     args = parser.parse_args()
+    if args.paired:
+        if not args.live or args.rag or args.case or args.repetitions != 1:
+            parser.error(
+                "--paired requires --live and runs both modes on the full holdout"
+            )
+        if not __package__:
+            sys.path.insert(0, str(ROOT))
+        from scripts.paired_evaluation import paired
+
+        settings = Settings()
+        report = asyncio.run(paired(args.paired, settings, LlamaCppProvider(settings)))
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return int(any(s["technical_failures"] for s in report["summary"].values()))
     if args.repetitions < 1:
         parser.error("--repetitions must be positive")
     try:

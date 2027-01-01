@@ -1,0 +1,22 @@
+[
+  {
+    "group": "e100",
+    "published_at": "2026-09-10T12:05:00Z",
+    "id": "aaaaaaaa-2222-4111-8111-000000000001",
+    "kind": "rca",
+    "version": 1,
+    "approved": true,
+    "path": "history/100.md",
+    "body": "gateway High5xxRate on POST /checkout. Previous incident: requests timed out waiting for a PostgreSQL connection pool. Verify current evidence before reusing this explanation."
+  },
+  {
+    "group": "guide-7",
+    "published_at": "2026-10-01T10:00:00Z",
+    "id": "aaaaaaaa-2222-4111-8111-000000000002",
+    "kind": "runbook",
+    "version": 1,
+    "approved": true,
+    "path": "guides/7.md",
+    "body": "gateway High5xxRate on POST /checkout: inspect error logs and follow the trace_id. Compare the failing operation with http_5xx_rate. A rise in HTTP errors alone does not identify a dependency."
+  }
+]

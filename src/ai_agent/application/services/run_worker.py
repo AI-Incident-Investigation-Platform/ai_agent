@@ -26,7 +26,6 @@ from ai_agent.persistence.checkpoints import (
 )
 from ai_agent.persistence.outbox import claim_callback, record_outcome
 from ai_agent.persistence.runs import RunRegistry
-from ai_agent.rag.context import load_knowledge
 
 logger = logging.getLogger(__name__)
 
@@ -144,21 +143,11 @@ class RunWorker:
                         for name, schema in executor.schemas.items()
                         if name in tools
                     }
-                    search = None
-                    if self.settings.rag_source == "mcp":
-                        search = KnowledgeSearch(
-                            self.settings, state["context"], mcp, tools
-                        )
-                        if not resume:
-                            await search.preload(
-                                state, canceled=lambda: cancel_requested
-                            )
-                        knowledge = search.hints
-                        schemas.update(search.schemas)
-                    else:
-                        knowledge = await load_knowledge(
-                            self.settings, state["context"]
-                        )
+                    search = KnowledgeSearch(
+                        self.settings, state["context"], mcp, tools
+                    )
+                    knowledge = search.hints
+                    schemas.update(search.schemas)
                     if row["skill_snapshot"] is not None:
                         skill = SkillSnapshot.model_validate(row["skill_snapshot"])
                         knowledge.insert(0, skill.hint())

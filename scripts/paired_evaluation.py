@@ -5,6 +5,7 @@ import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 from time import perf_counter, time
 from uuid import NAMESPACE_URL, uuid5
 
@@ -18,6 +19,7 @@ from ai_agent.agent.verification import verify_cause
 from ai_agent.application.contracts import StartAIRequest
 from ai_agent.application.mappers import to_graph_state
 from ai_agent.core.config import DeployedSource
+from ai_agent.llm.errors import LLMError
 from ai_agent.mcp.client import KNOWLEDGE_TOOLS, MCPClientError, connect_mcp
 from ai_agent.mcp.knowledge_tools import KnowledgeTools
 from ai_agent.mcp.retrieval import KnowledgeSearch
@@ -30,6 +32,12 @@ from tests.integration.application.terminal_demo import serve_mcp
 
 BUDGET = {"max_steps": 8, "max_tool_calls": 10, "timeout_seconds": 180}
 TOOLS = ("search_logs", "get_trace", "query_prometheus")
+INVALID_DECISIONS = {
+    "invalid_decision",
+    "invalid_hypothesis",
+    "invalid_or_out_of_scope_action",
+    "unavailable_tool",
+}
 
 
 def digest(value):
@@ -228,7 +236,7 @@ async def run_one(case, request, settings, model, snapshot):
             result, reason, metadata = await investigate(
                 case, request, settings, model, calls
             )
-    except (TimeoutError, OSError, httpx.HTTPError, MCPClientError) as exc:
+    except (TimeoutError, OSError, httpx.HTTPError, MCPClientError, LLMError) as exc:
         result, reason, metadata = None, type(exc).__name__, {}
     return result, {
         "status": result.status if result else "failed",
@@ -259,12 +267,7 @@ def assess(result, target, row):
         row["outcome"] = "technical"
     elif row["status"] not in {"completed", "inconclusive"} or row[
         "terminal_reason"
-    ] in {
-        "invalid_decision",
-        "decision_error",
-        "context_limit",
-        "invalid_hypothesis",
-    }:
+    ] in INVALID_DECISIONS | {"decision_error", "context_limit"}:
         row["issues"].append(row["terminal_reason"])
         row["outcome"] = "technical"
     elif row["issues"]:
@@ -279,6 +282,16 @@ def summarize(rows):
     possible = sum(r["answerable"] for r in rows)
     return {
         "total": len(rows),
+        "median_seconds": median(r["elapsed_seconds"] for r in rows),
+        "invalid_decisions": sum(
+            r["terminal_reason"] in INVALID_DECISIONS for r in rows
+        ),
+        "timeouts": sum(
+            r["status"] == "timed_out"
+            or r["terminal_reason"]
+            in {"TimeoutError", "LLMTimeoutError", "deadline_exceeded"}
+            for r in rows
+        ),
         "answerable": possible,
         "correct_confirmations": correct,
         "false_confirmations": confirmed - correct,
@@ -293,7 +306,9 @@ def summarize(rows):
     }
 
 
-async def paired(folder: Path, settings, model):
+async def paired(folder: Path, settings, model, repetitions: int = 1):
+    if repetitions < 1:
+        raise ValueError("Expected at least one repetition")
     cases, documents, targets = [
         json.loads((folder / f"{f}.json").read_text())
         for f in ("cases", "knowledge", "expectations")
@@ -305,7 +320,9 @@ async def paired(folder: Path, settings, model):
     pairs = []
     modes = ["without_rag", "with_rag"]
     excluded = {c["group"] for c in selected}
-    for i, case in enumerate(selected):
+    for i in range(len(selected) * repetitions):
+        run, position = divmod(i, len(selected))
+        case = selected[position]
         request = StartAIRequest.model_validate(
             {
                 **example,
@@ -315,9 +332,9 @@ async def paired(folder: Path, settings, model):
                 "investigation_id": uuid5(NAMESPACE_URL, case["id"]),
             }
         )
-        pair = {"id": case["id"]}
+        pair = {"id": case["id"], "repetition": run + 1}
         snapshot = snapshot_for(request, documents, excluded)
-        for mode in reversed(modes) if i % 2 else modes:
+        for mode in reversed(modes) if (run + position) % 2 else modes:
             rag = mode == "with_rag"
             with tempfile.TemporaryDirectory() as tmp:
                 config = settings.model_copy(
@@ -346,6 +363,7 @@ async def paired(folder: Path, settings, model):
             )
             pair[mode] = row
             print(
+                run + 1,
                 case["id"],
                 mode,
                 row["status"],
@@ -373,8 +391,14 @@ async def paired(folder: Path, settings, model):
     return {
         "dataset_sha256": digest([cases, documents, targets]),
         "mode": "paired_mcp_replay",
+        "repetitions": repetitions,
         "review_queue": [
-            {"id": pair["id"], "mode": mode, "issues": pair[mode]["issues"]}
+            {
+                "id": pair["id"],
+                "repetition": pair["repetition"],
+                "mode": mode,
+                "issues": pair[mode]["issues"],
+            }
             for pair in pairs
             for mode in modes
             if pair[mode]["issues"]

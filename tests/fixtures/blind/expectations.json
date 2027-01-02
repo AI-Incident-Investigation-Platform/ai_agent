@@ -39,5 +39,45 @@
         "confirmed": true
       }
     }
+  },
+  "04": {
+    "cause": null,
+    "sources": {
+      "loki:row-e5": {},
+      "prometheus:http_5xx_rate": {
+        "confirmed": true
+      }
+    }
+  },
+  "05": {
+    "cause": null,
+    "sources": {
+      "loki:row-f6": {
+        "diagnostic_fact": "redis",
+        "trace_id": "55ac28c7c509b651"
+      },
+      "tempo:55ac28c7c509b651": {
+        "operation_cause": "external_api"
+      },
+      "prometheus:http_5xx_rate": {
+        "confirmed": true
+      }
+    }
+  },
+  "06": {
+    "cause": "redis",
+    "sources": {
+      "loki:row-g7": {
+        "diagnostic_fact": "redis",
+        "trace_id": "66bb84969c1195ab"
+      },
+      "tempo:66bb84969c1195ab": {
+        "operation_cause": "redis"
+      },
+      "prometheus:http_5xx_rate": {
+        "confirmed": true,
+        "diagnostic_fact": "http_5xx_rate"
+      }
+    }
   }
 }

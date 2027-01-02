@@ -18,7 +18,7 @@ DATA = Path(__file__).parents[2] / "fixtures/blind"
 
 def test_holdout_rejects_another_version_of_a_development_incident():
     cases = json.loads((DATA / "cases.json").read_text())
-    assert len(evaluation.split_cases(cases)) == 3
+    assert len(evaluation.split_cases(cases)) == 6
     cases[-1]["group"] = cases[0]["group"]
     with pytest.raises(ValueError, match="both splits"):
         evaluation.split_cases(cases)
@@ -106,13 +106,13 @@ def test_pairs_use_isolated_indexes_and_grade_only_linked_facts(monkeypatch, tmp
     assert "PRIVATE_" not in json.dumps(model.prompts)
     assert "PRIVATE_" not in json.dumps(report)
     for mode, summary in report["summary"].items():
-        assert summary["total"] == 3
+        assert summary["total"] == 6
         assert summary["technical_failures"] == 0
-        assert summary["correct_confirmations"] == 1
+        assert summary["correct_confirmations"] == 2
         assert summary["false_confirmations"] == summary["misses"] == 1
-        assert summary["justified_inconclusive"] == 1
-        assert summary["precision"] == summary["recall"] == 0.5
-        a, b, c = [pair[mode] for pair in report["pairs"]]
+        assert summary["justified_inconclusive"] == 3
+        assert summary["precision"] == summary["recall"] == 2 / 3
+        a, b, c, *_ = [pair[mode] for pair in report["pairs"]]
         assert a["status"] == "completed" and not a["issues"]
         assert b["issues"] == ["Не совпадают факты loki:row-b2"]
         assert c["status"] == "inconclusive"
@@ -177,3 +177,62 @@ def test_same_trace_cannot_have_two_group_labels():
     cases[-1]["trace_id"] = cases[0]["trace_id"]
     with pytest.raises(ValueError, match="Shared event"):
         evaluation.split_cases(cases)
+
+
+def test_repeated_pairs_preserve_failures_and_alternate_order(monkeypatch):
+    order = []
+
+    async def simulate(case, request, settings, model, snapshot):
+        order.append(settings.rag_enabled)
+        reason = "invalid_decision" if len(order) == 1 else "TimeoutError"
+        return None, {
+            "status": "failed",
+            "terminal_reason": reason,
+            "elapsed_seconds": len(order),
+            "facts": {},
+            "actions": [],
+        }
+
+    monkeypatch.setattr(evaluation, "run_one", simulate)
+    report = asyncio.run(evaluation.paired(DATA, Settings(_env_file=None), Model(), 2))
+    assert order[:6] == [False, True, True, False, False, True]
+    assert order[6:12] == [not mode for mode in order[:6]]
+    assert len(report["pairs"]) == 12
+    assert len(report["review_queue"]) == 24
+    assert {item["repetition"] for item in report["review_queue"]} == {1, 2}
+    summary = report["summary"]["without_rag"]
+    assert summary["technical_failures"] == 12
+    assert summary["invalid_decisions"] == 1
+    assert summary["timeouts"] == 11
+    assert summary["median_seconds"] == 13
+
+
+def test_model_timeout_is_recorded_without_exposing_response(monkeypatch):
+    from ai_agent.llm.errors import LLMTimeoutError
+
+    async def timeout(*args):
+        raise LLMTimeoutError("private response")
+
+    monkeypatch.setattr(evaluation, "investigate", timeout)
+    settings = Settings(_env_file=None, rag_enabled=False)
+    result, row = asyncio.run(
+        evaluation.run_one({}, demo_request(), settings, Model(), None)
+    )
+    evaluation.assess(result, {"cause": None}, row)
+    assert row["outcome"] == "technical"
+    assert evaluation.summarize([row])["timeouts"] == 1
+    assert "private response" not in repr(row)
+
+
+@pytest.mark.parametrize("reason", sorted(evaluation.INVALID_DECISIONS))
+def test_rejected_action_cannot_score_as_justified(reason):
+    row = {
+        "status": "inconclusive",
+        "terminal_reason": reason,
+        "actions": [],
+        "elapsed_seconds": 1,
+    }
+    evaluation.assess(None, {"cause": None}, row)
+    summary = evaluation.summarize([row])
+    assert summary["invalid_decisions"] == summary["technical_failures"] == 1
+    assert summary["justified_inconclusive"] == 0

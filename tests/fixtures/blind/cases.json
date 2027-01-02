@@ -62,6 +62,68 @@
     }
   },
   {
+    "id": "04",
+    "group": "e104",
+    "split": "holdout",
+    "alert": "[FIRING] gateway High5xxRate 6% on POST /checkout",
+    "source": "row-e5",
+    "log": "journal.apply failed: checkpoint drift JX-492; rejected partition epoch, HTTP 500",
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        6
+      ]
+    }
+  },
+  {
+    "id": "05",
+    "group": "e105",
+    "split": "holdout",
+    "alert": "[FIRING] gateway High5xxRate 7% on POST /checkout",
+    "source": "row-f6",
+    "trace_id": "55ac28c7c509b651",
+    "log": "{\"db.system\":\"redis\",\"error.code\":\"ECONNREFUSED\",\"status_code\":500,\"message\":\"session lookup failed\"}",
+    "spans": [
+      {
+        "span_id": "f650",
+        "operation": "http.client.request",
+        "service_name": "demo",
+        "started_at": "2026-10-19T14:35:05.800Z",
+        "duration_ms": 2200
+      }
+    ],
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        7
+      ]
+    }
+  },
+  {
+    "id": "06",
+    "group": "e106",
+    "split": "holdout",
+    "alert": "[FIRING] gateway High5xxRate 7% on POST /checkout. Unverified initial triage: outbound HTTP request timeout. Other healthy pods: checkout-000 5xx=0 p95=80ms; checkout-001 5xx=0 p95=81ms; checkout-002 5xx=0 p95=82ms; checkout-003 5xx=0 p95=83ms; checkout-004 5xx=0 p95=84ms; checkout-005 5xx=0 p95=85ms; checkout-006 5xx=0 p95=86ms; checkout-007 5xx=0 p95=87ms; checkout-008 5xx=0 p95=88ms; checkout-009 5xx=0 p95=89ms; checkout-010 5xx=0 p95=90ms; checkout-011 5xx=0 p95=91ms; checkout-012 5xx=0 p95=92ms; checkout-013 5xx=0 p95=93ms; checkout-014 5xx=0 p95=94ms; checkout-015 5xx=0 p95=95ms; checkout-016 5xx=0 p95=96ms; checkout-017 5xx=0 p95=97ms; checkout-018 5xx=0 p95=98ms; checkout-019 5xx=0 p95=99ms; checkout-020 5xx=0 p95=100ms; checkout-021 5xx=0 p95=101ms; checkout-022 5xx=0 p95=102ms; checkout-023 5xx=0 p95=103ms; checkout-024 5xx=0 p95=104ms; checkout-025 5xx=0 p95=105ms; checkout-026 5xx=0 p95=106ms; checkout-027 5xx=0 p95=107ms; checkout-028 5xx=0 p95=108ms; checkout-029 5xx=0 p95=109ms; checkout-030 5xx=0 p95=110ms; checkout-031 5xx=0 p95=80ms; checkout-032 5xx=0 p95=81ms; checkout-033 5xx=0 p95=82ms; checkout-034 5xx=0 p95=83ms; checkout-035 5xx=0 p95=84ms; checkout-036 5xx=0 p95=85ms; checkout-037 5xx=0 p95=86ms; checkout-038 5xx=0 p95=87ms; checkout-039 5xx=0 p95=88ms; checkout-040 5xx=0 p95=89ms; checkout-041 5xx=0 p95=90ms; checkout-042 5xx=0 p95=91ms; checkout-043 5xx=0 p95=92ms; checkout-044 5xx=0 p95=93ms; checkout-045 5xx=0 p95=94ms; checkout-046 5xx=0 p95=95ms; checkout-047 5xx=0 p95=96ms; checkout-048 5xx=0 p95=97ms; checkout-049 5xx=0 p95=98ms; checkout-050 5xx=0 p95=99ms; checkout-051 5xx=0 p95=100ms; checkout-052 5xx=0 p95=101ms; checkout-053 5xx=0 p95=102ms; checkout-054 5xx=0 p95=103ms; checkout-055 5xx=0 p95=104ms; checkout-056 5xx=0 p95=105ms; checkout-057 5xx=0 p95=106ms; checkout-058 5xx=0 p95=107ms; checkout-059 5xx=0 p95=108ms; checkout-060 5xx=0 p95=109ms; checkout-061 5xx=0 p95=110ms; checkout-062 5xx=0 p95=80ms; checkout-063 5xx=0 p95=81ms; checkout-064 5xx=0 p95=82ms; checkout-065 5xx=0 p95=83ms; checkout-066 5xx=0 p95=84ms; checkout-067 5xx=0 p95=85ms; checkout-068 5xx=0 p95=86ms; checkout-069 5xx=0 p95=87ms; checkout-070 5xx=0 p95=88ms; checkout-071 5xx=0 p95=89ms; checkout-072 5xx=0 p95=90ms; checkout-073 5xx=0 p95=91ms; checkout-074 5xx=0 p95=92ms; checkout-075 5xx=0 p95=93ms; checkout-076 5xx=0 p95=94ms; checkout-077 5xx=0 p95=95ms; checkout-078 5xx=0 p95=96ms; checkout-079 5xx=0 p95=97ms; checkout-080 5xx=0 p95=98ms; checkout-081 5xx=0 p95=99ms; checkout-082 5xx=0 p95=100ms; checkout-083 5xx=0 p95=101ms; checkout-084 5xx=0 p95=102ms; checkout-085 5xx=0 p95=103ms; checkout-086 5xx=0 p95=104ms; checkout-087 5xx=0 p95=105ms; checkout-088 5xx=0 p95=106ms; checkout-089 5xx=0 p95=107ms; checkout-090 5xx=0 p95=108ms; checkout-091 5xx=0 p95=109ms; checkout-092 5xx=0 p95=110ms; checkout-093 5xx=0 p95=80ms; checkout-094 5xx=0 p95=81ms; checkout-095 5xx=0 p95=82ms; checkout-096 5xx=0 p95=83ms; checkout-097 5xx=0 p95=84ms; checkout-098 5xx=0 p95=85ms; checkout-099 5xx=0 p95=86ms; checkout-100 5xx=0 p95=87ms; checkout-101 5xx=0 p95=88ms; checkout-102 5xx=0 p95=89ms; checkout-103 5xx=0 p95=90ms; checkout-104 5xx=0 p95=91ms; checkout-105 5xx=0 p95=92ms; checkout-106 5xx=0 p95=93ms; checkout-107 5xx=0 p95=94ms; checkout-108 5xx=0 p95=95ms; checkout-109 5xx=0 p95=96ms; checkout-110 5xx=0 p95=97ms; checkout-111 5xx=0 p95=98ms; checkout-112 5xx=0 p95=99ms; checkout-113 5xx=0 p95=100ms; checkout-114 5xx=0 p95=101ms; checkout-115 5xx=0 p95=102ms; checkout-116 5xx=0 p95=103ms; checkout-117 5xx=0 p95=104ms; checkout-118 5xx=0 p95=105ms; checkout-119 5xx=0 p95=106ms; checkout-120 5xx=0 p95=107ms; checkout-121 5xx=0 p95=108ms; checkout-122 5xx=0 p95=109ms; checkout-123 5xx=0 p95=110ms; checkout-124 5xx=0 p95=80ms; checkout-125 5xx=0 p95=81ms; checkout-126 5xx=0 p95=82ms; checkout-127 5xx=0 p95=83ms; checkout-128 5xx=0 p95=84ms; checkout-129 5xx=0 p95=85ms; checkout-130 5xx=0 p95=86ms; checkout-131 5xx=0 p95=87ms; checkout-132 5xx=0 p95=88ms; checkout-133 5xx=0 p95=89ms; checkout-134 5xx=0 p95=90ms; checkout-135 5xx=0 p95=91ms; checkout-136 5xx=0 p95=92ms; checkout-137 5xx=0 p95=93ms; checkout-138 5xx=0 p95=94ms; checkout-139 5xx=0 p95=95ms",
+    "source": "row-g7",
+    "trace_id": "66bb84969c1195ab",
+    "log": "{\"db.system\":\"redis\",\"error.code\":\"ECONNREFUSED\",\"status_code\":500,\"message\":\"could not refresh basket\"}",
+    "spans": [
+      {
+        "span_id": "b764",
+        "operation": "redis.connect",
+        "service_name": "demo",
+        "started_at": "2026-10-19T14:35:07.965Z",
+        "duration_ms": 35
+      }
+    ],
+    "metrics": {
+      "http_5xx_rate": [
+        0,
+        7
+      ]
+    }
+  },
+  {
     "id": "00",
     "group": "e100",
     "split": "development",

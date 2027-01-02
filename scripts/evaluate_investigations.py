@@ -401,8 +401,10 @@ def main() -> int:
     parser.add_argument("--case")
     parser.add_argument("--repetitions", type=int, default=1)
     args = parser.parse_args()
+    if args.repetitions < 1:
+        parser.error("--repetitions must be positive")
     if args.paired:
-        if not args.live or args.rag or args.case or args.repetitions != 1:
+        if not args.live or args.rag or args.case:
             parser.error(
                 "--paired requires --live and runs both modes on the full holdout"
             )
@@ -411,11 +413,11 @@ def main() -> int:
         from scripts.paired_evaluation import paired
 
         settings = Settings()
-        report = asyncio.run(paired(args.paired, settings, LlamaCppProvider(settings)))
+        report = asyncio.run(
+            paired(args.paired, settings, LlamaCppProvider(settings), args.repetitions)
+        )
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return int(any(s["technical_failures"] for s in report["summary"].values()))
-    if args.repetitions < 1:
-        parser.error("--repetitions must be positive")
     try:
         report = asyncio.run(evaluate(args.live, args.repetitions, args.case, args.rag))
     except ValueError as exc:
